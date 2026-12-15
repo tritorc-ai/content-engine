@@ -388,3 +388,93 @@ async function connector(name, action, body) {
   throw Object.assign(new Error('Connector ' + name + '/' + action + ' is not built yet'), { status: 501 });
 }
 
+/* ---------- http ---------- */
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const send = (res, code, body, type) => { res.writeHead(code, { 'Content-Type': type || 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+const readBody = req => new Promise(ok => { let d = ''; req.on('data', c => d += c); req.on('end', () => { try { ok(d ? JSON.parse(d) : {}); } catch { ok({}); } }); });
+
+const LIB = require('./library.js')({ DATA, send });
+const RECS = require('./recs.js')({ send, getDB: () => DB, LIB, cw: () => DIGEST.cw });
+const DIGEST = require('./digest.js')({ rd, wr, send, readBody, ga4Run, DB: () => DB, gscSeries, gscRows, erpSalesSeries, ga4Leads, googleAds, runoCalls, zdSeries, zdDates: () => zdCache.dates, erpGet, sec, val });
+/* ===== LOGIN, USERS AND ACCESS CONTROL ===== */
+const ALLTABS = ['overview', 'recs', 'voc', 'comp', 'search', 'library', 'pipeline', 'calendar', 'live', 'perf', 'handoff', 'sources', 'connections'];
+const TEMPFILE = path.join(DATA, 'ADMIN-TEMP-PASSWORD.txt');
+let USERS = rd('users.json', []);
+const saveUsers = () => wr('users.json', USERS);
+const hashPw = (pw, salt) => crypto.scryptSync(String(pw), salt, 64).toString('hex');
+const genPw = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'; return Array.from(crypto.randomBytes(12), b => a[b % a.length]).join('') + '#7'; };
+const mkUser = (o, pw, must) => { const salt = crypto.randomBytes(16).toString('hex'); return { id: crypto.randomBytes(6).toString('hex'), username: String(o.username).trim().toLowerCase(), name: String(o.name || o.username).trim(), role: o.role === 'admin' ? 'admin' : 'user', tabs: (o.tabs || []).filter(t => ALLTABS.includes(t)), disabled: false, mustChange: must !== false, salt, hash: hashPw(pw, salt), created: new Date().toISOString() }; };
+const pubUser = u => ({ id: u.id, username: u.username, name: u.name, role: u.role, tabs: u.role === 'admin' ? ALLTABS.concat(['users', 'weekly']) : u.tabs, disabled: !!u.disabled, mustChange: !!u.mustChange, created: u.created });
+if (!USERS.length) {
+  const pw = genPw(); USERS = [mkUser({ username: 'admin', name: 'Admin', role: 'admin' }, pw, true)]; saveUsers();
+  fs.writeFileSync(TEMPFILE, 'Content Engine first login\r\nUsername: admin\r\nTemporary password: ' + pw + '\r\nYou must change it at first login. This file is deleted once you do.\r\n');
+  console.log('First start: admin temporary password written to ' + TEMPFILE);
+}
+let SESS = rd('sessions.json', {});
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const saveSess = () => { const now = Date.now(); for (const k of Object.keys(SESS)) if (SESS[k].exp < now) delete SESS[k]; wr('sessions.json', SESS); };
+const cookieOf = req => { const m = /(?:^|;\s*)ce_session=([a-f0-9]+)/.exec(req.headers.cookie || ''); return m ? m[1] : ''; };
+const userOf = req => { const t = cookieOf(req); const s = t && SESS[sha(t)]; if (!s || s.exp < Date.now()) return null; const u = USERS.find(x => x.id === s.uid); return u && !u.disabled ? u : null; };
+const setCookie = (res, v, age) => res.setHeader('Set-Cookie', 'ce_session=' + v + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=' + age + (ORIGIN.startsWith('https') ? '; Secure' : ''));
+const fails = {};
+const strong = pw => typeof pw === 'string' && pw.length >= 10 && /[A-Za-z]/.test(pw) && /[0-9]/.test(pw);
+const adminCount = () => USERS.filter(u => u.role === 'admin' && !u.disabled).length;
+// returns the signed-in user, or null after having answered the request itself
+async function authGate(req, res, p, M) {
+  if (M === 'GET' && (p === '/' || p === '/index.html')) return {};
+  if (M === 'POST' && p === '/auth/login') {
+    const b = await readBody(req), name = String(b.username || '').trim().toLowerCase(), f = fails[name] || { n: 0, t: 0 };
+    if (f.n >= 5 && Date.now() - f.t < 600000) { send(res, 429, { error: 'Too many attempts. Try again in 10 minutes.' }); return null; }
+    const u = USERS.find(x => x.username === name);
+    const ok = u && !u.disabled && crypto.timingSafeEqual(Buffer.from(hashPw(b.password || '', u.salt), 'hex'), Buffer.from(u.hash, 'hex'));
+    if (!ok) { fails[name] = { n: f.n + 1, t: Date.now() }; send(res, 401, { error: 'Wrong username or password.' }); return null; }
+    delete fails[name]; const tok = crypto.randomBytes(32).toString('hex'); SESS[sha(tok)] = { uid: u.id, exp: Date.now() + 12 * 3600000 }; saveSess(); setCookie(res, tok, 43200);
+    send(res, 200, { user: pubUser(u) }); return null;
+  }
+  if (M === 'GET' && /^\/oauth\/\w+\/callback$/.test(p)) return {};
+  const U = userOf(req);
+  if (!U) { send(res, 401, { error: 'login' }); return null; }
+  if (M === 'POST' && p === '/auth/logout') { delete SESS[sha(cookieOf(req))]; saveSess(); setCookie(res, '', 0); send(res, 200, { ok: true }); return null; }
+  if (M === 'GET' && p === '/auth/me') { send(res, 200, { user: pubUser(U) }); return null; }
+  if (M === 'POST' && p === '/auth/password') {
+    const b = await readBody(req);
+    if (hashPw(b.current || '', U.salt) !== U.hash) { send(res, 400, { error: 'Current password is wrong.' }); return null; }
+    if (!strong(b.next)) { send(res, 400, { error: 'New password needs 10+ characters with letters and numbers.' }); return null; }
+    if (b.next === b.current) { send(res, 400, { error: 'Pick a password different from the temporary one.' }); return null; }
+    U.salt = crypto.randomBytes(16).toString('hex'); U.hash = hashPw(b.next, U.salt); U.mustChange = false; saveUsers();
+    const keep = sha(cookieOf(req)); for (const k of Object.keys(SESS)) if (SESS[k].uid === U.id && k !== keep) delete SESS[k]; saveSess();
+    if (U.username === 'admin') try { fs.unlinkSync(TEMPFILE); } catch { }
+    send(res, 200, { user: pubUser(U) }); return null;
+  }
+  if (U.mustChange) { send(res, 403, { error: 'change-password' }); return null; }
+  const adminOnly = p.startsWith('/digest') || p.startsWith('/users') || p.startsWith('/connections') || p.startsWith('/oauth/') || (M === 'PUT' && p === '/settings');
+  if (adminOnly && U.role !== 'admin') { send(res, 403, { error: 'Admin only.' }); return null; }
+  let m;
+  if (p === '/users' && M === 'GET') { send(res, 200, USERS.map(pubUser)); return null; }
+  if (p === '/users' && M === 'POST') {
+    const b = await readBody(req), name = String(b.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9._@+-]{3,60}$/.test(name)) { send(res, 400, { error: 'Username: 3 to 60 letters, numbers or . _ @ + -' }); return null; }
+    if (USERS.some(x => x.username === name)) { send(res, 400, { error: 'That username already exists.' }); return null; }
+    const pw = b.password || genPw(); if (!strong(pw)) { send(res, 400, { error: 'Temporary password needs 10+ characters with letters and numbers.' }); return null; }
+    const nu = mkUser(b, pw, true); USERS.push(nu); saveUsers(); send(res, 200, { user: pubUser(nu), tempPassword: pw }); return null;
+  }
+  if ((m = p.match(/^\/users\/(\w+)(\/reset)?$/))) {
+    const t = USERS.find(x => x.id === m[1]); if (!t) { send(res, 404, { error: 'No such user.' }); return null; }
+    if (m[2] && M === 'POST') { const pw = genPw(); t.salt = crypto.randomBytes(16).toString('hex'); t.hash = hashPw(pw, t.salt); t.mustChange = true; saveUsers(); for (const k of Object.keys(SESS)) if (SESS[k].uid === t.id) delete SESS[k]; saveSess(); send(res, 200, { user: pubUser(t), tempPassword: pw }); return null; }
+    if (M === 'PATCH') {
+      const b = await readBody(req), wasAdmin = t.role === 'admin' && !t.disabled;
+      if (b.name != null) t.name = String(b.name).trim() || t.name;
+      if (b.role) t.role = b.role === 'admin' ? 'admin' : 'user';
+      if (Array.isArray(b.tabs)) t.tabs = b.tabs.filter(x => ALLTABS.includes(x));
+      if (b.disabled != null) t.disabled = !!b.disabled;
+      if (wasAdmin && adminCount() < 1) { t.role = 'admin'; t.disabled = false; send(res, 400, { error: 'There must be at least one active admin.' }); return null; }
+      if (t.disabled) for (const k of Object.keys(SESS)) if (SESS[k].uid === t.id) delete SESS[k];
+      saveUsers(); saveSess(); send(res, 200, pubUser(t)); return null;
+    }
+    if (M === 'DELETE') {
+      if (t.id === U.id) { send(res, 400, { error: 'You cannot delete yourself.' }); return null; }
+      USERS = USERS.filter(x => x.id !== t.id); saveUsers(); for (const k of Object.keys(SESS)) if (SESS[k].uid === t.id) delete SESS[k]; saveSess(); send(res, 200, { ok: true }); return null;
+    }
+  }
+  return U;
+}
