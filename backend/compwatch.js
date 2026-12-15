@@ -77,3 +77,91 @@ module.exports = function (ctx) {
     return errs;
   }
 
+  /* ---- Octoparse ---- */
+  let tok = { v: '', exp: 0 };
+  async function opToken() {
+    if (tok.v && Date.now() < tok.exp) return tok.v;
+    const o = CFG.octoparse; if (!o.username || !o.password) throw new Error('Octoparse username and password are not set');
+    const r = await fetch('https://openapi.octoparse.com/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: o.username, password: o.password, grant_type: 'password' }), signal: AbortSignal.timeout(20000) });
+    const j = await r.json().catch(() => ({})), t = j.access_token || (j.data && j.data.access_token);
+    if (!r.ok || !t) throw new Error('Octoparse sign-in failed' + ((j.error_description || j.message || (j.error && (j.error.message || j.error))) ? ': ' + (j.error_description || j.message || (j.error.message || j.error)) : ' (' + r.status + ')'));
+    tok = { v: t, exp: Date.now() + 3000 * 1000 }; return t;
+  }
+  async function opHead() { const k = CFG.octoparse.apiKey; if (k) return { 'x-api-key': k }; return { Authorization: 'Bearer ' + await opToken() }; }
+  async function opRows(taskId) {
+    const hd = await opHead(), all = []; let off = 0;
+    for (let i = 0; i < 5; i++) {
+      const r = await fetch('https://openapi.octoparse.com/data/all?taskId=' + encodeURIComponent(taskId) + '&offset=' + off + '&size=1000', { headers: hd, signal: AbortSignal.timeout(30000) });
+      const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error('Octoparse task ' + taskId + ': ' + (j.message || (j.error && (j.error.message || j.error)) || (j.data && j.data.message) || r.status) + (r.status === 403 || r.status === 401 ? ' (the Octoparse plan may not include API data access: Standard or higher is needed)' : ''));
+      const d = j.data || j, rows = d.dataList || d.rows || (Array.isArray(d.data) ? d.data : []); all.push(...rows); if (rows.length < 1000) break; off += rows.length;
+    }
+    return all;
+  }
+  const num = v => { if (v == null) return 0; const s = String(v).replace(/,/g, '').trim(), m = /^([\d.]+)\s*([kKmM]?)/.exec(s); if (!m) return 0; return Math.round(parseFloat(m[1]) * (/k/i.test(m[2]) ? 1e3 : /m/i.test(m[2]) ? 1e6 : 1)); };
+  const rel = (s, now) => { const t = String(s).trim().toLowerCase(); let m = /^(\d+)\s*(mo|w|d|h|y)\b/.exec(t), n, u; if (m) { n = +m[1]; u = m[2]; } else { m = /^(\d+)\s*(month|week|day|hour|year)s?\s+ago/.exec(t); if (!m) return ''; n = +m[1]; u = { month: 'mo', week: 'w', day: 'd', hour: 'h', year: 'y' }[m[2]]; } const days = { mo: 30, w: 7, d: 1, h: 0, y: 365 }[u]; return new Date(now - n * days * 864e5).toISOString().slice(0, 10); };
+  function normRow(row, now) {
+    const keys = Object.keys(row), pick = (...rx) => { for (const r of rx) { const k = keys.find(k => r.test(k) && row[k] != null && String(row[k]).trim() !== ''); if (k) return row[k]; } return ''; };
+    const text = String(pick(/caption|post.?text|content|message|description/i, /text/i, /title|headline/i)).replace(/\s+/g, ' ').trim(), rawDate = String(pick(/date|time|posted|publish|created|ago/i));
+    return { text: text.slice(0, 400), date: dateOf(rawDate) || rel(rawDate, now) || '', likes: num(pick(/like|reaction/i)), comments: num(pick(/comment/i)), shares: num(pick(/share|repost|retweet/i)), views: num(pick(/view|play/i)), url: String(pick(/post.?(url|link)/i, /(url|link|href)/i)), from: String(pick(/source.?(url|domain|page)|referring|from.?(url|domain)|backlink/i)), anchor: String(pick(/anchor/i)) };
+  }
+  const parseTasks = s => String(s || '').split(/[,;\n]+/).map(x => x.trim()).filter(Boolean).map(x => { const m = /^([a-z]+)\s*[:=]\s*(\S+)$/i.exec(x); return m ? { ch: m[1].toLowerCase(), id: m[2] } : { ch: 'social', id: x }; });
+  const hash = s => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return String(h); };
+
+  async function scanSocial(c, rec, errs) {
+    const tasks = parseTasks(c.tasks); if (!tasks.length) return;
+    rec.social = rec.social || {}; const now = Date.now();
+    for (const t of tasks) {
+      try {
+        const rows = await opRows(t.id); rec.social[t.ch] = rec.social[t.ch] || {}; const store = rec.social[t.ch], first = !Object.keys(store).length;
+        rows.forEach(r => { const n = normRow(r, now), key = n.url || hash(n.text); if (!n.text && !n.url) return; const old = store[key]; store[key] = Object.assign({}, n, { seen: old ? old.seen : (first ? null : today()), date: n.date || (old && old.date) || '' }); });
+        const keep = Object.entries(store).sort((a, b) => String(b[1].date || b[1].seen || '').localeCompare(String(a[1].date || a[1].seen || ''))).slice(0, 200); rec.social[t.ch] = Object.fromEntries(keep);
+      } catch (e) { errs.push(c.name + ' ' + t.ch + ': ' + e.message); }
+    }
+  }
+  async function scanBacklinks(errs) {
+    const tasks = parseTasks(CFG.backlinkTasks); ST.backlinks = ST.backlinks || {};
+    for (const t of tasks) {
+      try {
+        const rows = await opRows(t.id), first = !Object.keys(ST.backlinks).length;
+        rows.forEach(r => { const n = normRow(r, Date.now()), from = n.from || n.url; if (!from) return; const key = from + '|' + n.anchor; if (!ST.backlinks[key]) ST.backlinks[key] = { from: from.slice(0, 200), anchor: n.anchor.slice(0, 80), first: first ? null : today() }; });
+      } catch (e) { errs.push('Backlinks ' + t.id + ': ' + e.message); }
+    }
+  }
+
+  /* ---- free sources: Google News, YouTube ---- */
+  const newsUrl = q => 'https://news.google.com/rss/search?q=' + encodeURIComponent(q + ' when:30d') + '&hl=en-IN&gl=IN&ceid=IN:en';
+  const srcOf = t => { const m = /\s-\s([^-]{2,60})$/.exec(t); return m ? m[1].trim() : ''; };
+  async function newsItems(q) {
+    const out = [], seen = new Set(), add = i => { const k = i.title.toLowerCase().slice(0, 60); if (i.title && !seen.has(k)) { seen.add(k); out.push(i); } };
+    try { parseFeed(await getText(newsUrl(q))).forEach(p => add({ title: p.title.replace(/\s-\s[^-]{2,60}$/, ''), source: srcOf(p.title), url: p.url, date: p.date })); } catch (e) { }
+    try { const x = await getText('https://www.bing.com/news/search?q=' + encodeURIComponent(q.replace(/\s+OR\s+/g, ' ').replace(/"/g, '')) + '&format=rss&setmkt=en-IN'); for (const b of (x.match(/<item>[\s\S]*?<\/item>/g) || [])) { const t = /<title>([\s\S]*?)<\/title>/.exec(b), l = /<link>([\s\S]*?)<\/link>/.exec(b), d = /<pubDate>([\s\S]*?)<\/pubDate>/.exec(b), s = /<News:Source>([\s\S]*?)<\/News:Source>/.exec(b); if (t && l) add({ title: dec(t[1]), source: s ? dec(s[1]) : '', url: dec(l[1]), date: d ? dateOf(dec(d[1])) : '' }); } } catch (e) { }
+    return out.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  }
+  async function scanNews(c, rec, errs) {
+    if (c.news === false) return; const q = (c.query && c.query.trim()) || ('"' + c.name + '"');
+    try {
+      const w = c.name.toLowerCase().split(/\s+/), nm = w.length > 1 && w[0].length < 5 ? w.slice(0, 2).join(' ') : w[0], items = (await newsItems(q)).filter(i => (c.query && c.query.trim()) || (i.title + ' ' + i.source).toLowerCase().includes(nm)); rec.social = rec.social || {}; const store = rec.social.news = rec.social.news || {}, first = !Object.keys(store).length;
+      items.slice(0, 40).forEach(i => { const old = store[i.url]; store[i.url] = { text: i.title + (i.source ? ' (' + i.source + ')' : ''), date: i.date, url: i.url, likes: 0, comments: 0, shares: 0, views: 0, seen: old ? old.seen : (first ? null : today()) }; });
+      rec.social.news = Object.fromEntries(Object.entries(store).sort((a, b) => String(b[1].date).localeCompare(String(a[1].date))).slice(0, 100));
+    } catch (e) { errs.push(c.name + ' news: ' + e.message); }
+  }
+  async function ytId(v, rec) {
+    v = String(v || '').trim(); if (!v) return ''; if (rec.ytId && rec.ytFor === v) return rec.ytId; if (rec.ytFor && rec.ytFor !== v && rec.social) delete rec.social.youtube; /* the channel link was changed: drop videos read from the old one */
+    let m = /(UC[\w-]{22})/.exec(v); if (!m) { const u = /^https?:/.test(v) ? v : 'https://www.youtube.com/' + v.replace(/^\//, ''); const h = await getText(u); m = /"channelId":"(UC[\w-]{22})"/.exec(h) || /channel_id=(UC[\w-]{22})/.exec(h) || /youtube\.com\/channel\/(UC[\w-]{22})/.exec(h); }
+    if (!m) throw new Error('could not find the channel ID in ' + v.slice(0, 50)); rec.ytId = m[1]; rec.ytFor = v; return m[1];
+  }
+  async function scanYoutube(c, rec, errs) {
+    const yt = String(c.youtube || '').trim(); if (!yt) return;
+    try {
+      const id = await ytId(yt, rec), x = await getText('https://www.youtube.com/feeds/videos.xml?channel_id=' + id); rec.social = rec.social || {}; const store = rec.social.youtube = rec.social.youtube || {}, first = !Object.keys(store).length;
+      for (const b of (x.match(/<entry>[\s\S]*?<\/entry>/g) || []).slice(0, 30)) {
+        const t = /<title>([\s\S]*?)<\/title>/.exec(b), l = /<link[^>]*href="([^"]+)"/.exec(b), d = /<published>([\s\S]*?)<\/published>/.exec(b), v = /<media:statistics[^>]*views="(\d+)"/.exec(b), lk = /<media:starRating[^>]*count="(\d+)"/.exec(b); if (!t || !l) continue;
+        const old = store[l[1]]; store[l[1]] = { text: dec(t[1]).slice(0, 200), date: d ? dateOf(d[1]) : '', url: l[1], likes: lk ? +lk[1] : 0, comments: 0, shares: 0, views: v ? +v[1] : 0, seen: old ? old.seen : (first ? null : today()) };
+      }
+    } catch (e) { errs.push(c.name + ' youtube: ' + e.message); }
+  }
+  async function scanBrand(errs) {
+    const q = String(CFG.brandQuery || '').trim(); if (!q) return;
+    try { const items = [].concat(...await Promise.all(q.split(/\s+OR\s+/).map(s => newsItems(s.replace(/"/g, ''))))).filter(i => /tritorc/i.test(i.title + ' ' + i.source + ' ' + i.url)), store = ST.mentions = ST.mentions || {}, first = !Object.keys(store).length; items.slice(0, 50).forEach(i => { const old = store[i.url]; store[i.url] = { title: i.title, source: i.source, date: i.date, first: old ? old.first : (first ? null : today()) }; }); ST.mentions = Object.fromEntries(Object.entries(store).sort((a, b) => String(b[1].date).localeCompare(String(a[1].date))).slice(0, 200)); } catch (e) { errs.push('Tritorc mentions: ' + e.message); }
+  }
+
