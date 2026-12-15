@@ -592,3 +592,285 @@ const day=n=>new Date(Date.now()+n*864e5).toISOString().slice(0,10);
 const ago=d=>Math.round((Date.now()-new Date(d))/864e5);
 const BLANK={topic:"",vertical:"",region:"",lang:"en",product:"",tk:"",source:"voc",evidence:"",ev:{vol:0,voc:0,comp:0,aov:0,days:null},ovr:{},effort:3,channels:[],status:"suggested",dueDate:"",landing:""};
 
+/* ===== DATA MODEL. Every figure below is sample data. Each collection says which connector fills it. ===== */
+const SAMPLE={
+ /* ideas: written by this engine. ev holds the raw evidence the score is computed from. ovr holds manual score overrides. */
+ ideas:[
+  {id:"i1",topic:"Case study: torque wrench on a refinery shutdown",vertical:"Refining",region:"Middle East",lang:"en",product:"Hydraulic torque wrenches",tk:"torque-wrench",source:"handoff",evidence:"Customer shutdown tender detected by Market Research, signal score 86",ev:{vol:5400,voc:9,comp:1,aov:48000,days:21},ovr:{},effort:3,channels:["LinkedIn","YouTube","Email","WhatsApp"],status:"suggested",dueDate:"",landing:"/ppc/torque-wrench-uae"},
+  {id:"i2",topic:"How to choose a bolt tensioner",vertical:"Petrochemical",region:"Global",lang:"en",product:"Bolt tensioners",tk:"bolt-tensioner",source:"voc",evidence:"Most asked question in email, chat and calls",ev:{vol:2900,voc:14,comp:2,aov:36000,days:null},ovr:{},effort:2,channels:["YouTube","Google Ads","LinkedIn"],status:"suggested",dueDate:"",landing:"/ppc/bolt-tensioner"},
+  {id:"i3",topic:"Tool calibration: certificates and traceability",vertical:"Power",region:"North America",lang:"en",product:"Calibration services",tk:"calibration",source:"voc",evidence:"Question is rising 30 percent, no piece published",ev:{vol:720,voc:11,comp:1,aov:9000,days:null},ovr:{},effort:2,channels:["Email","LinkedIn","Google Ads"],status:"suggested",dueDate:"",landing:"/blog/tool-calibration"},
+  {id:"i4",topic:"On-site line boring: before and after",vertical:"Heavy industry",region:"Global",lang:"en",product:"Onsite machining",tk:"line-boring",source:"competitor",evidence:"No competitor post on this topic in 90 days",ev:{vol:1300,voc:5,comp:0,aov:62000,days:null},ovr:{},effort:4,channels:["YouTube","LinkedIn","Facebook"],status:"suggested",dueDate:"",landing:"/ppc/line-boring"},
+  {id:"i5",topic:"Trade-show invitation series",vertical:"All",region:"Middle East",lang:"en",product:"Full range",tk:"expo",source:"calendar",evidence:"Expo in 38 days, competitor already inviting",ev:{vol:0,voc:0,comp:3,aov:30000,days:38},ovr:{demand:3},effort:2,channels:["Email","WhatsApp","LinkedIn"],status:"approved",dueDate:day(10),landing:"/blog/tool-calibration"},
+  {id:"i6",topic:"Tube expander maintenance guide",vertical:"Power",region:"Global",lang:"en",product:"Tube expanders",tk:"tube-expander",source:"search",evidence:"Rising searches, page 2 ranking",ev:{vol:1900,voc:6,comp:1,aov:18000,days:null},ovr:{},effort:3,channels:["YouTube","Email"],status:"production",dueDate:day(4),landing:"/blog/tube-expander"},
+  {id:"i7",topic:"Hydraulische Drehmomentschluessel: Auswahl und Wartung",vertical:"Refining",region:"Europe",lang:"de",product:"Hydraulic torque wrenches",tk:"torque-wrench",source:"search",evidence:"German queries growing, no German content",ev:{vol:1600,voc:3,comp:0,aov:48000,days:null},ovr:{},effort:3,channels:["LinkedIn","Google Ads","Email"],status:"suggested",dueDate:"",landing:"/de/"},
+  {id:"i8",topic:"Flange management for shutdown season",vertical:"Refining",region:"Middle East",lang:"ar",product:"Flange management",tk:"flange",source:"calendar",evidence:"Gulf shutdown season starts in 55 days",ev:{vol:880,voc:7,comp:1,aov:30000,days:55},ovr:{},effort:3,channels:["LinkedIn","Email","WhatsApp"],status:"suggested",dueDate:"",landing:"/ar/"}],
+ /* voc: Outlook shared mailboxes, Zendesk, Runo calls, GMB reviews. Counts and topics only, never message bodies. */
+ voc:[
+  {id:"v1",tk:"bolt-tensioner",topic:"Tensioner or torque wrench for large flanges?",product:"Bolt tensioners",type:"question",count:14,chg:22,region:"Global",lang:"en",srcs:{outlook:6,zendesk:5,runo:3,gmb:0}},
+  {id:"v2",tk:"torque-wrench",topic:"Which wrench size for large studs?",product:"Hydraulic torque wrenches",type:"question",count:9,chg:10,region:"Middle East",lang:"en",srcs:{outlook:4,zendesk:2,runo:3,gmb:0}},
+  {id:"v3",tk:"calibration",topic:"Calibration certificate and traceability",product:"Calibration services",type:"question",count:11,chg:30,region:"North America",lang:"en",srcs:{outlook:7,zendesk:1,runo:2,gmb:1}},
+  {id:"v4",tk:"torque-wrench",topic:"Lead time and rental availability",product:"Hydraulic torque wrenches",type:"objection",count:8,chg:5,region:"Middle East",lang:"en",srcs:{outlook:3,zendesk:2,runo:3,gmb:0}},
+  {id:"v5",tk:"line-boring",topic:"Machining on site without removing the equipment",product:"Onsite machining",type:"question",count:5,chg:0,region:"Global",lang:"en",srcs:{outlook:2,zendesk:1,runo:1,gmb:1}},
+  {id:"v6",tk:"flange",topic:"Flange management programme for a shutdown",product:"Flange management",type:"question",count:7,chg:40,region:"Middle East",lang:"en",srcs:{outlook:3,zendesk:1,runo:2,gmb:1}},
+  {id:"v7",tk:"price",topic:"Price against competitor brands",product:"Full range",type:"objection",count:10,chg:12,region:"Global",lang:"en",srcs:{outlook:5,zendesk:2,runo:3,gmb:0}},
+  {id:"v8",tk:"tube-expander",topic:"How often to service an expander",product:"Tube expanders",type:"question",count:6,chg:-8,region:"Global",lang:"en",srcs:{outlook:2,zendesk:3,runo:0,gmb:1}},
+  {id:"v9",tk:"rfq",topic:"RFQ asks for spec sheets and test documents",product:"Full range",type:"rfq",count:12,chg:15,region:"Global",lang:"en",srcs:{outlook:9,zendesk:0,runo:3,gmb:0}},
+  {id:"v10",tk:"torque-wrench",topic:"Torque wrench questions in German",product:"Hydraulic torque wrenches",type:"question",count:3,chg:50,region:"Europe",lang:"de",srcs:{outlook:2,zendesk:1,runo:0,gmb:0}},
+  {id:"v11",tk:"hot-tap",topic:"Hot tapping safety certification",product:"Hot tapping",type:"question",count:4,chg:20,region:"Middle East",lang:"en",srcs:{outlook:1,zendesk:0,runo:3,gmb:0}},
+  {id:"v12",tk:"reviews",topic:"Reviews praise on-site response speed",product:"Full range",type:"praise",count:6,chg:0,region:"Global",lang:"en",srcs:{outlook:0,zendesk:0,runo:0,gmb:6}}],
+ /* compAds: Google Ads Transparency, LinkedIn and Meta ad libraries */
+ compAds:[
+  {id:"a1",comp:"Competitor A (sample)",plat:"LinkedIn",angle:"Safety and speed on shutdowns",fmt:"Carousel",start:day(-96),live:"yes",landing:"example-a.com/shutdown",regions:"US, UAE",tk:"torque-wrench"},
+  {id:"a2",comp:"Competitor A (sample)",plat:"Google Ads",angle:"Torque wrench rental",fmt:"Search ad",start:day(-140),live:"yes",landing:"example-a.com/rental",regions:"US, India",tk:"torque-wrench"},
+  {id:"a3",comp:"Competitor A (sample)",plat:"Meta Ads",angle:"Free calibration audit",fmt:"Image",start:day(-35),live:"yes",landing:"example-a.com/audit",regions:"US",tk:"calibration"},
+  {id:"a4",comp:"Competitor B (sample)",plat:"LinkedIn",angle:"Bolt tensioning for offshore and wind",fmt:"Video",start:day(-72),live:"yes",landing:"example-b.com/tension",regions:"UK, Norway",tk:"bolt-tensioner"},
+  {id:"a5",comp:"Competitor B (sample)",plat:"Google Ads",angle:"Bolt tensioner",fmt:"Search ad",start:day(-20),live:"yes",landing:"example-b.com/tensioner",regions:"UK",tk:"bolt-tensioner"},
+  {id:"a6",comp:"Competitor B (sample)",plat:"Meta Ads",angle:"Webinar on flange integrity",fmt:"Video",start:day(-12),live:"yes",landing:"example-b.com/webinar",regions:"UAE, UK",tk:"flange"},
+  {id:"a7",comp:"Competitor A (sample)",plat:"LinkedIn",angle:"Line boring demo",fmt:"Video",start:day(-150),live:"no",landing:"example-a.com/boring",regions:"US",tk:"line-boring"},
+  {id:"a8",comp:"Competitor B (sample)",plat:"LinkedIn",angle:"Trade show invitation",fmt:"Image",start:day(-9),live:"yes",landing:"example-b.com/expo",regions:"UAE",tk:"expo"}],
+ /* compPosts: Octoparse crawls of competitor blogs, video channels and exhibitor lists */
+ compPosts:[
+  {id:"cp1",comp:"Competitor A (sample)",channel:"Website",title:"Torque tool maintenance basics",date:day(-8),eng:310,tk:"torque-wrench"},
+  {id:"cp2",comp:"Competitor A (sample)",channel:"YouTube",title:"Rental fleet walk-through",date:day(-21),eng:1900,tk:"torque-wrench"},
+  {id:"cp3",comp:"Competitor A (sample)",channel:"LinkedIn",title:"Shutdown safety checklist",date:day(-5),eng:640,tk:"torque-wrench"},
+  {id:"cp4",comp:"Competitor A (sample)",channel:"LinkedIn",title:"Calibration lab opened",date:day(-30),eng:420,tk:"calibration"},
+  {id:"cp5",comp:"Competitor B (sample)",channel:"YouTube",title:"Tensioner set-up in 5 minutes",date:day(-14),eng:2600,tk:"bolt-tensioner"},
+  {id:"cp6",comp:"Competitor B (sample)",channel:"Website",title:"Bolt tensioning standards explained",date:day(-40),eng:520,tk:"bolt-tensioner"},
+  {id:"cp7",comp:"Competitor B (sample)",channel:"LinkedIn",title:"Flange integrity webinar recap",date:day(-3),eng:380,tk:"flange"},
+  {id:"cp8",comp:"Competitor B (sample)",channel:"LinkedIn",title:"See us at the expo",date:day(-6),eng:150,tk:"expo"}],
+ /* queries: Search Console, Keyword Planner, Google Trends, SEMrush keyword gap */
+ queries:[
+  {id:"q1",q:"hydraulic torque wrench",tk:"torque-wrench",vol:5400,impr:9800,clicks:120,pos:14.2,cpc:3.4,rise:6,ranks:{c1:3,c2:6}},
+  {id:"q2",q:"bolt tensioner",tk:"bolt-tensioner",vol:2900,impr:1200,clicks:4,pos:0,cpc:2.9,rise:11,ranks:{c1:5,c2:12}},
+  {id:"q3",q:"tube expander",tk:"tube-expander",vol:1900,impr:4100,clicks:210,pos:11.8,cpc:1.7,rise:18,ranks:{c1:9,c2:0}},
+  {id:"q4",q:"line boring services",tk:"line-boring",vol:1300,impr:300,clicks:0,pos:0,cpc:4.8,rise:2,ranks:{c1:0,c2:7}},
+  {id:"q5",q:"flange management",tk:"flange",vol:880,impr:2100,clicks:20,pos:16.5,cpc:2.2,rise:25,ranks:{c1:15,c2:11}},
+  {id:"q6",q:"tool calibration services",tk:"calibration",vol:720,impr:900,clicks:3,pos:0,cpc:3.1,rise:30,ranks:{c1:10,c2:0}},
+  {id:"q7",q:"drehmomentschluessel hydraulisch",tk:"torque-wrench",vol:1600,impr:1500,clicks:9,pos:19.4,cpc:1.9,rise:35,ranks:{c1:0,c2:0}},
+  {id:"q8",q:"hot tapping services",tk:"hot-tap",vol:1100,impr:1300,clicks:48,pos:9.1,cpc:5.2,rise:9,ranks:{c1:4,c2:0}}],
+ pages:[
+  {id:"g1",url:"/blog/torque-wrench-sizes",clicks:340,prev:510},{id:"g2",url:"/products/tensioners",clicks:220,prev:240},{id:"g3",url:"/de/",clicks:30,prev:44},{id:"g4",url:"/blog/tube-expander",clicks:140,prev:90}],
+ trends:[
+  {id:"t1",product:"Hydraulic torque wrenches",idx:[70,72,75,78,80,76,70,72,82,95,100,88],note:"Peaks before autumn shutdowns"},
+  {id:"t2",product:"Bolt tensioners",idx:[60,62,64,68,72,75,78,76,70,66,62,60],note:"Wind and offshore season"},
+  {id:"t3",product:"Tube expanders",idx:[55,58,62,70,78,85,92,95,88,75,64,58],note:"Power plant overhaul season"},
+  {id:"t4",product:"Flange management",idx:[80,76,70,64,60,58,62,70,82,92,96,90],note:"Shutdown season in the Gulf"}],
+ /* library: one row per published piece. attribution: UTM tag to lead, quote and order from ERP Next */
+ library:[
+  {id:"l1",title:"Torque wrench rental during a shutdown",tk:"torque-wrench",product:"Hydraulic torque wrenches",channel:"LinkedIn",lang:"en",region:"Middle East",campaign:"tw-shutdown-q3",hook:"Cost of delay",published:day(-70),reach:14200,clicks:610,leads:6,quotes:3,quoteValue:150000,orders:1,revenue:48000},
+  {id:"l2",title:"Live demo: sizing a torque wrench",tk:"torque-wrench",product:"Hydraulic torque wrenches",channel:"YouTube",lang:"en",region:"Global",campaign:"tw-demo-q3",hook:"Live demo",published:day(-60),reach:9200,clicks:480,leads:4,quotes:2,quoteValue:90000,orders:1,revenue:36000},
+  {id:"l3",title:"Shutdown planner checklist",tk:"torque-wrench",product:"Hydraulic torque wrenches",channel:"Email",lang:"en",region:"Middle East",campaign:"tw-checklist-q3",hook:"Checklist",published:day(-50),reach:3100,clicks:420,leads:9,quotes:5,quoteValue:210000,orders:2,revenue:96000},
+  {id:"l4",title:"Catalogue broadcast for shutdown tools",tk:"torque-wrench",product:"Hydraulic torque wrenches",channel:"WhatsApp",lang:"en",region:"Middle East",campaign:"tw-wa-q3",hook:"Checklist",published:day(-45),reach:900,clicks:190,leads:6,quotes:3,quoteValue:110000,orders:1,revenue:52000},
+  {id:"l5",title:"Tube expander demo",tk:"tube-expander",product:"Tube expanders",channel:"YouTube",lang:"en",region:"Global",campaign:"te-demo-q3",hook:"Live demo",published:day(-80),reach:6800,clicks:300,leads:3,quotes:1,quoteValue:18000,orders:0,revenue:0},
+  {id:"l6",title:"Tube expander service checklist",tk:"tube-expander",product:"Tube expanders",channel:"Email",lang:"en",region:"Global",campaign:"te-checklist-q4",hook:"Checklist",published:day(-30),reach:2600,clicks:260,leads:5,quotes:2,quoteValue:36000,orders:1,revenue:17000},
+  {id:"l7",title:"Regional clips from the field",tk:"torque-wrench",product:"Full range",channel:"Facebook",lang:"en",region:"Global",campaign:"fb-field-q3",hook:"Cost of delay",published:day(-55),reach:12000,clicks:140,leads:1,quotes:0,quoteValue:0,orders:0,revenue:0},
+  {id:"l8",title:"Torque wrench rental, UAE search ads",tk:"torque-wrench",product:"Hydraulic torque wrenches",channel:"Google Ads",lang:"en",region:"Middle East",campaign:"tw-ads-uae",hook:"Price clarity",published:day(-85),reach:60000,clicks:2100,leads:18,quotes:7,quoteValue:260000,orders:2,revenue:84000},
+  {id:"l9",title:"Retargeting: free audit offer",tk:"calibration",product:"Calibration services",channel:"Meta Ads",lang:"en",region:"North America",campaign:"cal-audit-retarget",hook:"Free audit",published:day(-40),reach:80000,clicks:900,leads:5,quotes:1,quoteValue:12000,orders:0,revenue:0},
+  {id:"l10",title:"Myth or fact: bolt tensioning",tk:"bolt-tensioner",product:"Bolt tensioners",channel:"LinkedIn",lang:"en",region:"Global",campaign:"bt-myth-2025",hook:"Myth or fact",published:day(-410),reach:8000,clicks:250,leads:2,quotes:1,quoteValue:40000,orders:0,revenue:0},
+  {id:"l11",title:"Drehmomentschluessel im Schichtbetrieb",tk:"torque-wrench",product:"Hydraulic torque wrenches",channel:"LinkedIn",lang:"de",region:"Europe",campaign:"tw-de-q4",hook:"Cost of delay",published:day(-25),reach:3200,clicks:120,leads:1,quotes:0,quoteValue:0,orders:0,revenue:0},
+  {id:"l12",title:"Arabic shutdown email",tk:"torque-wrench",product:"Hydraulic torque wrenches",channel:"Email",lang:"ar",region:"Middle East",campaign:"tw-ar-q4",hook:"Checklist",published:day(-20),reach:1500,clicks:160,leads:3,quotes:1,quoteValue:30000,orders:0,revenue:0},
+  {id:"l13",title:"Expander maintenance article",tk:"tube-expander",product:"Tube expanders",channel:"Website",lang:"en",region:"Global",campaign:"te-article",hook:"Checklist",published:day(-95),reach:5200,clicks:880,leads:4,quotes:2,quoteValue:30000,orders:1,revenue:14000},
+  {id:"l14",title:"Expo invitation, last year",tk:"expo",product:"Full range",channel:"LinkedIn",lang:"en",region:"Middle East",campaign:"expo-2025",hook:"Invitation",published:day(-300),reach:6000,clicks:210,leads:3,quotes:1,quoteValue:25000,orders:0,revenue:0}],
+
+ /* docs: repository of our own and competitor files. The backend stores files in S3, extracts text and tags products (ai/extract-catalog). The engine reads the tags to learn what we do and what competitors offer. */
+ docs:[
+  {id:"d1",name:"TRITORC product catalog 2026.pdf",kind:"own catalog",owner:"TRITORC",pages:84,added:day(-200),tks:"torque-wrench,bolt-tensioner,tube-expander,line-boring,flange,hot-tap,calibration",status:"indexed",note:""},
+  {id:"d2",name:"Hydraulic torque wrench datasheets.pdf",kind:"datasheet",owner:"TRITORC",pages:22,added:day(-150),tks:"torque-wrench",status:"indexed",note:""},
+  {id:"d3",name:"Onsite machining capability deck.pptx",kind:"own catalog",owner:"TRITORC",pages:31,added:day(-90),tks:"line-boring,flange",status:"indexed",note:""},
+  {id:"d4",name:"Price list 2026.xlsx",kind:"price list",owner:"TRITORC",pages:6,added:day(-60),tks:"torque-wrench,bolt-tensioner,tube-expander",status:"indexed",note:"Internal. Never quote prices in public content."},
+  {id:"d5",name:"Shutdown case study, refinery.pdf",kind:"case study",owner:"TRITORC",pages:4,added:day(-110),tks:"torque-wrench,flange",status:"indexed",note:""},
+  {id:"d6",name:"Calibration lab accreditation certificate.pdf",kind:"certificate",owner:"TRITORC",pages:2,added:day(-300),tks:"calibration",status:"indexed",note:""},
+  {id:"d7",name:"Competitor A catalog 2026.pdf",kind:"competitor catalog",owner:"Competitor A (sample)",pages:120,added:day(-40),tks:"torque-wrench,calibration,line-boring,pipe-cutting,bolt-heating",status:"indexed",note:""},
+  {id:"d8",name:"Competitor B product brochure.pdf",kind:"competitor brochure",owner:"Competitor B (sample)",pages:16,added:day(-35),tks:"bolt-tensioner,flange,wind-bolting",status:"indexed",note:""},
+  {id:"d9",name:"Competitor B flange integrity white paper.pdf",kind:"competitor paper",owner:"Competitor B (sample)",pages:12,added:day(-12),tks:"flange",status:"indexed",note:""},
+  {id:"d10",name:"New expander brochure draft.pdf",kind:"own catalog",owner:"TRITORC",pages:8,added:day(0),tks:"",status:"pending",note:""}],
+ /* events: MS Calendar */
+ events:[
+  {id:"e1",name:"ADIPEC (sample)",type:"Expo",date:day(38),region:"Middle East",tk:"expo"},
+  {id:"e2",name:"India Energy Week (sample)",type:"Expo",date:day(70),region:"India",tk:"expo"},
+  {id:"e3",name:"Shutdown planning webinar",type:"Webinar",date:day(18),region:"Global",tk:"torque-wrench"},
+  {id:"e4",name:"Gulf shutdown season starts",type:"Season",date:day(55),region:"Middle East",tk:"flange"},
+  {id:"e5",name:"Team holiday, year end",type:"Holiday",date:day(24),region:"All",tk:""}],
+ /* cp: Contact points health. Pre-publish check reads this, so traffic is never sent to a broken page. */
+ cp:[
+  {landing:"/ppc/torque-wrench-uae",state:"ok",note:"Form delivering to ERP Next",checked:day(0)},
+  {landing:"/ppc/bolt-tensioner",state:"bad",note:"Form submits but no lead arrives in the backend",checked:day(0)},
+  {landing:"/ppc/line-boring",state:"ok",note:"Form delivering",checked:day(0)},
+  {landing:"/blog/tool-calibration",state:"ok",note:"Form delivering",checked:day(0)},
+  {landing:"/blog/tube-expander",state:"ok",note:"Form delivering",checked:day(0)},
+  {landing:"/de/",state:"warn",note:"Page slow, 4.8 s load",checked:day(0)},
+  {landing:"/ar/",state:"ok",note:"Form delivering",checked:day(0)}],
+ /* inputs: signals from the Market Research Engine */
+ inputs:[
+  {id:"n1",org:"Petrochem Ltd (sample)",title:"Publishes shutdown tender for 2027",type:"Tender",region:"India",date:day(-4),score:82},
+  {id:"n2",org:"Refinery Co (sample)",title:"Wins turnaround project, needs tube expanders",type:"Project win",region:"Middle East",date:day(-6),score:88},
+  {id:"n3",org:"Competitor A (sample)",title:"Opens service point in Gujarat",type:"New facility",region:"India",date:day(-10),score:61}],
+ /* engage: sent back to Market Research as a buying-intent signal */
+ engage:[
+  {id:"g1",account:"Petrochem Ltd (sample)",topic:"Bolt tensioner guide",action:"Viewed 3 pages and clicked an email",date:day(-2),count:5},
+  {id:"g2",account:"Refinery Co (sample)",topic:"Torque wrench rental",action:"Opened 4 emails",date:day(-3),count:4},
+  {id:"g3",account:"Power Utility Co (sample)",topic:"Tool calibration",action:"Downloaded certificate sample",date:day(-5),count:2}],
+ /* sources: what each connected software feeds in */
+ sources:[
+  {id:"s1",name:"ERP Next",group:"Revenue",status:"planned",points:"Leads by source, campaign and tag; quote value; won or lost reason; product lines",cadence:"Hourly",used:"Performance, scoring (business value)",last:null},
+  {id:"s2",name:"Google Search Console",group:"Search",status:"connected",points:"Queries ranking 8 to 20, high impressions with low click-through, pages losing clicks, queries by country",cadence:"Daily",used:"Search & trends, scoring (demand)",last:0},
+  {id:"s3",name:"Google Trends and Keyword Planner",group:"Search",status:"connected",points:"Seasonality, rising queries by country, volume, cost per click",cadence:"Weekly",used:"Search & trends, Calendar",last:3},
+  {id:"s4",name:"SEMrush",group:"Search",status:"connected",points:"Competitor top pages, questions people ask, keyword gap",cadence:"Weekly",used:"Search & trends, Competitor watch",last:2},
+  {id:"s5",name:"Outlook Email (shared mailboxes)",group:"Customer voice",status:"connected",points:"Recurring questions, objections, product mentions, regions, RFQ wording. Topics and counts only",cadence:"Daily",used:"Customer questions",last:0},
+  {id:"s6",name:"Zendesk chatbot",group:"Customer voice",status:"planned",points:"Chat topics, unanswered questions, handoffs to a person",cadence:"Daily",used:"Customer questions",last:null},
+  {id:"s7",name:"Runo calls",group:"Customer voice",status:"planned",points:"Call topics and objections from call notes",cadence:"Daily",used:"Customer questions",last:null},
+  {id:"s8",name:"GMB Profiles",group:"Customer voice",status:"connected",points:"Search terms used to find you, calls, direction requests, review text",cadence:"Weekly",used:"Customer questions, testimonials",last:1},
+  {id:"s9",name:"Google, LinkedIn and Meta ad libraries",group:"Competitors",status:"connected",points:"Competitor ad copy, format, start date, run length, landing page, regions",cadence:"Weekly",used:"Competitor watch",last:2},
+  {id:"s10",name:"Octoparse",group:"Competitors",status:"connected",points:"Competitor blog, video and post titles, dates, engagement; exhibitor lists",cadence:"Weekly",used:"Competitor watch",last:4},
+  {id:"s11",name:"MS Calendar",group:"Planning",status:"connected",points:"Expos, webinars, shutdown seasons, team holidays",cadence:"Daily",used:"Calendar, scoring (timing)",last:0},
+  {id:"s12",name:"Contact points health",group:"Planning",status:"connected",points:"Form, page and chatbot status for every landing page",cadence:"Every 15 minutes",used:"Pre-publish check",last:0},
+  {id:"s13",name:"YouTube analytics",group:"Channels",status:"planned",points:"Retention, traffic sources, audience by country",cadence:"Daily",used:"Performance, channel fit",last:null},
+  {id:"s14",name:"LinkedIn page analytics",group:"Channels",status:"planned",points:"Audience by job function and industry, clicks, reactions. CSV fallback if API access is refused",cadence:"Weekly",used:"Performance, channel fit",last:null},
+  {id:"s15",name:"Meta Graph and Marketing API",group:"Channels",status:"planned",points:"Reach, clicks, cost per lead, audience by country",cadence:"Daily",used:"Performance, channel fit",last:null},
+  {id:"s16",name:"Brevo email",group:"Channels",status:"planned",points:"Sends, opens, clicks per link per segment",cadence:"Daily",used:"Performance, channel fit",last:null},
+  {id:"s17",name:"WhatsApp Business Platform",group:"Channels",status:"planned",points:"Template delivery and read rates, opted-in contacts only",cadence:"Daily",used:"Performance, channel fit",last:null},
+  {id:"s19",name:"Document repository (S3)",group:"Planning",status:"connected",points:"Our catalogs, datasheets, case studies and competitor catalogs. Text extracted, products and claims tagged",cadence:"On upload",used:"Content library, recommendations",last:0},
+  {id:"s18",name:"Market Research Engine",group:"Handoff",status:"connected",points:"Signals with score, account and region",cadence:"Hourly",used:"Handoffs, scoring (timing)",last:0}],
+ settings:{weights:{demand:3,value:4,gap:3,fit:4,time:3},capacity:3}};
+const COLL=["docs","ideas","voc","compAds","compPosts","queries","pages","trends","library","events","cp","inputs","engage","sources"];
+const normalize=d=>{COLL.forEach(c=>d[c]=d[c]||[]);d.settings={...structuredClone(SAMPLE.settings),...d.settings};return d};
+let DB=normalize(structuredClone(SAMPLE));
+
+/* ===== API LAYER: the only place that talks to the backend ===== */
+const api={
+ async _f(path,opt={}){const t=CONFIG.AUTH_TOKEN();const r=await fetch(CONFIG.API_BASE+path,{...opt,headers:{"Content-Type":"application/json",...(t?{Authorization:"Bearer "+t}:{})}});if(!r.ok){let m="";try{m=(await r.json()).error}catch(e){}if(r.status===401&&path!=="/auth/login"&&path!=="/auth/me"){ME=null;showLogin()}throw new Error(m&&m!=="login"?m:path+" "+r.status)}return r.json()},
+ async load(){if(CONFIG.API_BASE)DB=normalize(await this._f("/bootstrap"))},
+ async save(c,rec){if(CONFIG.API_BASE){const upd=!!rec.id;rec=await this._f(`/${c}`+(upd?"/"+rec.id:""),{method:upd?"PUT":"POST",body:JSON.stringify(rec)})}else rec.id=rec.id||Math.random().toString(36).slice(2,9);
+  const i=DB[c].findIndex(x=>x.id===rec.id);i<0?DB[c].push(rec):DB[c][i]=rec;return rec},
+ async del(c,id){if(CONFIG.API_BASE)await this._f(`/${c}/${id}`,{method:"DELETE"});DB[c]=DB[c].filter(x=>x.id!==id)},
+ async setting(k,v){if(CONFIG.API_BASE)await this._f("/settings",{method:"PUT",body:JSON.stringify({[k]:v})});DB.settings[k]=v},
+ connector:(name,action,body)=>CONFIG.API_BASE?api._f(`/connectors/${name}/${action}`,{method:"POST",body:JSON.stringify(body)}):Promise.reject(new Error("Backend not configured"))
+};
+
+/* ===== HELPERS ===== */
+const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const inr=n=>"₹"+(n>=1e7?(n/1e7).toFixed(2)+" Cr":n>=1e5?(n/1e5).toFixed(2)+" L":Math.round(n||0).toLocaleString("en-IN"));
+const N=n=>(n||0).toLocaleString(),usd=n=>"US$"+(n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?Math.round(n/1e3)+"K":Math.round(n||0));
+const pct=n=>(n>0?"+":"")+Math.round(n)+"%";
+const pill=(c,t)=>`<span class="pill ${c}">${esc(t)}</span>`;
+const spark=(a,w=110,h=30)=>{const mx=Math.max(...a),mn=Math.min(...a),p=a.map((v,i)=>`${(i/(a.length-1)*(w-6)+3).toFixed(1)},${(h-4-(v-mn)/(mx-mn||1)*(h-8)).toFixed(1)}`);
+ return `<svg class="spk" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><polyline points="${p.join(" ")}" fill="none" stroke="var(--ac)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>`};
+const MON=["Jan","Feb","Feb","Mar"];const MN=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const cpOf=i=>DB.cp.find(c=>c.landing===i.landing);
+const cpPill=i=>{const c=cpOf(i);return !i.landing?pill("mut","No landing page"):!c?pill("warn","Not monitored"):c.state==="ok"?pill("ok","Page and form working"):c.state==="warn"?pill("warn",c.note):pill("bad","Form not delivering")};
+const cpBlocked=i=>{const c=cpOf(i);return c&&c.state==="bad"};
+
+/* ===== SCORING: each factor is computed from collected evidence (1 to 5). A manual override wins. Weights are set in Data sources. ===== */
+const sc5=(v,t)=>t.findIndex(x=>v>=x)<0?1:5-t.findIndex(x=>v>=x);
+const COMP={
+ demand:i=>Math.max(sc5(i.ev.vol||0,[2500,1000,500,100]),sc5(i.ev.voc||0,[12,8,4,2])),
+ value:i=>sc5(i.ev.aov||0,[50000,25000,10000,3000]),
+ gap:i=>{const c=i.ev.comp||0;return c===0?5:c===1?4:c<=3?3:c<=6?2:1},
+ time:i=>i.ev.days==null?2:i.ev.days<=14?5:i.ev.days<=45?4:i.ev.days<=90?3:2};
+function fits(){const a={};DB.library.forEach(p=>{const x=a[p.channel]=a[p.channel]||{n:0,l:0,r:0};x.n++;x.l+=p.leads||0;x.r+=p.revenue||0});
+ const v=Object.fromEntries(Object.entries(a).map(([c,x])=>[c,.6*x.r/x.n+.4*(x.l/x.n)*2000])),mx=Math.max(1,...Object.values(v));return Object.fromEntries(Object.entries(v).map(([c,y])=>[c,1+4*y/mx]))}
+const fitOf=(i,fm)=>i.channels.length?i.channels.reduce((s,c)=>s+(fm[c]??3),0)/i.channels.length:3;
+function factors(i,fm){const o=i.ovr||{};return{demand:o.demand??COMP.demand(i),value:o.value??COMP.value(i),gap:o.gap??COMP.gap(i),fit:o.fit??fitOf(i,fm),time:o.time??COMP.time(i)}}
+function score(i,fm){const w=DB.settings.weights,f=factors(i,fm),sw=Object.values(w).reduce((a,b)=>a+b,0)||1;return Math.round(Object.keys(w).reduce((a,k)=>a+f[k]*w[k],0)/sw*20*(1.2-i.effort*.1))}
+const why=i=>{const e=i.ev,t=[];if(e.vol)t.push(["Search",`${N(e.vol)} a month`,"GSC, Keyword Planner"]);if(e.voc)t.push(["Customers",`${e.voc} questions`,"Outlook, Zendesk, Runo"]);t.push(["Competitors",`${e.comp} ${e.comp===1?"piece":"pieces"} in 90 days`,"Octoparse, ad libraries"]);if(e.aov)t.push(["Deal size",usd(e.aov)+" average quote","ERP Next"]);const od=DB.docs.filter(d=>isOwn(d)&&String(d.tks).split(",").includes(i.tk)).length,cd=DB.docs.filter(d=>!isOwn(d)&&String(d.tks).split(",").includes(i.tk)).length;if(od||cd)t.push(["Catalogs",`us ${od}, competitors ${cd}`,"Document repository"]);if(e.days!=null)t.push(["Timing",`${e.days} days away`,"MS Calendar"]);return t.map(([a,b,c])=>`<span class="src" title="Source: ${c}">${a}: ${b}</span>`).join("")};
+
+/* ===== FORMS: schema-driven add and edit ===== */
+const NUM=new Set(["effort","vol","impr","clicks","pos","cpc","rise","reach","leads","quotes","quoteValue","orders","revenue","eng","count","chg","score","ev_vol","ev_voc","ev_comp","ev_aov","ev_days","src_outlook","src_zendesk","src_runo","src_gmb","pages"]);
+const NEST={ideas:["ev_","ev"],voc:["src_","srcs"]};
+const optL=o=>Object.entries(o);
+const SCHEMA={
+ ideas:()=>[["topic","Topic"],["vertical","Vertical"],["region","Region"],["lang","Language","select",optL(LANGS)],["product","Product"],["tk","Topic key (links to library and questions)"],["source","Source","select",optL(SRC)],["evidence","Evidence summary"],["ev_vol","Monthly search volume","number"],["ev_voc","Customer questions on this","number"],["ev_comp","Competitor pieces in 90 days","number"],["ev_aov","Average quote value (US$)","number"],["ev_days","Days to the deadline or event","number"],["effort","Effort (1 easy, 5 hard)","number"],["channels","Channels, comma separated ("+CH.join(", ")+")"],["landing","Landing page path"],["status","Status","select",STAT.map(s=>[s,s])],["dueDate","Due date","date"]],
+ voc:()=>[["topic","Question or objection"],["tk","Topic key"],["product","Product"],["type","Type","select",[["question","Question"],["objection","Objection"],["rfq","RFQ wording"],["praise","Praise"]]],["count","Count this quarter","number"],["chg","Change vs last quarter (%)","number"],["region","Region"],["lang","Language","select",optL(LANGS)],["src_outlook","From Outlook","number"],["src_zendesk","From Zendesk","number"],["src_runo","From Runo calls","number"],["src_gmb","From GMB reviews","number"]],
+ compAds:()=>[["comp","Competitor"],["plat","Platform","select",["Google Ads","LinkedIn","Meta Ads"].map(x=>[x,x])],["angle","Angle or offer"],["fmt","Format"],["start","First seen","date"],["live","Still running","select",[["yes","Yes"],["no","No"]]],["landing","Landing page"],["regions","Regions"],["tk","Topic key"]],
+ library:()=>[["title","Title"],["tk","Topic key"],["product","Product"],["channel","Channel","select",CH.map(c=>[c,c])],["lang","Language","select",optL(LANGS)],["region","Region"],["campaign","Campaign tag (utm_campaign)"],["hook","Hook"],["published","Published","date"],["reach","Reach","number"],["clicks","Clicks","number"],["leads","Leads","number"],["quotes","Quotes","number"],["quoteValue","Quote value (US$)","number"],["orders","Orders","number"],["revenue","Revenue (US$)","number"]],
+ docs:()=>[["name","File name"],["kind","Kind","select",optL(DOCK)],["owner","Owner (TRITORC or competitor name)"],["pages","Pages","number"],["added","Added","date"],["tks","Topic keys found in it, comma separated"],["status","Status","select",[["indexed","Indexed"],["pending","Waiting to be indexed"]]],["note","Note"]],
+ events:()=>[["name","Event"],["type","Type"],["date","Date","date"],["region","Region"],["tk","Topic key"]],
+ inputs:()=>[["org","Company"],["title","What happened"],["type","Type"],["region","Region"],["date","Date","date"],["score","Signal score","number"]],
+ engage:()=>[["account","Account"],["topic","Topic"],["action","What they did"],["date","Date","date"],["count","Touches","number"]]};
+function openForm(c,rec={}){const f=$("#frm"),nest=NEST[c];let flat={...rec};if(nest){Object.entries(rec[nest[1]]||{}).forEach(([k,v])=>flat[nest[0]+k]=v)}
+ f.innerHTML=`<h2>${rec.id?"Edit":"Add"} record</h2><br>`+SCHEMA[c]().map(([k,l,t,o])=>`<label>${l}`+(t==="select"?`<select name="${k}">${o.map(([v,n])=>`<option value="${esc(v)}"${flat[k]===v?" selected":""}>${esc(n)}</option>`).join("")}</select>`:`<input name="${k}" type="${t||"text"}" step="any" value="${esc(k==="channels"&&Array.isArray(flat[k])?flat[k].join(", "):flat[k])}">`)+"</label>").join("")+
+ `<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" value="x">Cancel</button><button class="btn pri" value="ok">Save</button></div>`;
+ f.onsubmit=async e=>{if(e.submitter.value!=="ok")return;const r={...rec};new FormData(f).forEach((v,k)=>r[k]=NUM.has(k)?(v===""?null:parseFloat(v)):v);
+  if(nest){r[nest[1]]={...(rec[nest[1]]||{})};Object.keys(r).filter(k=>k.startsWith(nest[0])).forEach(k=>{r[nest[1]][k.slice(nest[0].length)]=r[k];delete r[k]})}
+  if(c==="ideas"){r.channels=String(r.channels).split(",").map(x=>CH.find(h=>h.toLowerCase()===x.trim().toLowerCase())).filter(Boolean);r.ovr=r.ovr||{}}
+  try{await api.save(c,r)}catch(x){alert(x.message)}show(TAB)};$("#dlg").showModal()}
+const del=async(c,id)=>{if(confirm("Delete this record?")){await api.del(c,id);show(TAB)}};
+const actions=(c,id)=>`<button class="btn sm" onclick='openForm("${c}",DB.${c}.find(x=>x.id==="${id}"))'>Edit</button> <button class="btn sm" onclick='del("${c}","${id}")'>Delete</button>`;
+const setStatus=async(id,s)=>{const i=DB.ideas.find(x=>x.id===id);if(["production","published"].includes(s)&&cpBlocked(i)&&!confirm("The landing page "+i.landing+" is not delivering form fills. Traffic would be wasted. Move on anyway?"))return;
+ if(s==="published"&&!i.dueDate)i.dueDate=day(0);i.status=s;await api.save("ideas",i);show(TAB)};
+const slug=s=>s.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,32);
+const briefOf=i=>["Brief: "+i.topic,"","Audience: "+[i.vertical,i.region,LANGS[i.lang]].filter(Boolean).join(", "),"Product and call to action: "+i.product,"Why now: "+i.evidence,"Landing page: "+(i.landing||"none set")+" ("+(cpOf(i)?.note||"not monitored")+")","Tracking: utm_campaign="+slug(i.topic)+", lead matched to quote and order in ERP Next","",
+ "Questions customers asked on this topic:",...DB.voc.filter(v=>v.tk===i.tk).map(v=>"- "+v.topic+" ("+v.count+")"),"","Competitor angles to avoid repeating:",...DB.compAds.filter(a=>a.tk===i.tk&&a.live==="yes").map(a=>`- ${a.comp}: ${a.angle} (${a.plat}, ${ago(a.start)} days)`),"","Channel plan",...i.channels.map(c=>`- ${c}: ${FORMAT[c]}`)].join("\n");
+function showBrief(id){const i=DB.ideas.find(x=>x.id===id);$("#frm").onsubmit=null;$("#frm").innerHTML=`<h2>Brief</h2><div class="panel" id="bt" style="white-space:pre-wrap;margin:12px 0">${esc(briefOf(i))}</div><div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" value="x">Close</button><button type="button" class="btn" onclick="navigator.clipboard.writeText($('#bt').textContent)">Copy text</button><button type="button" class="btn pri" onclick="aiBrief('${id}')">Draft with AI</button></div>`;$("#dlg").showModal()}
+async function aiBrief(id){const i=DB.ideas.find(x=>x.id===id);try{const r=await api.connector("ai","content-brief",{idea:i,text:briefOf(i)});$("#bt").textContent=r.text}catch(e){alert("AI drafts need the backend: "+e.message)}}
+async function toIdea(src,o){const r=await api.save("ideas",{...structuredClone(BLANK),source:src,channels:["LinkedIn","Email"],...o});openForm("ideas",r)}
+const fromInput=id=>{const n=DB.inputs.find(x=>x.id===id);toIdea("handoff",{topic:"Respond to: "+n.title,region:n.region,evidence:n.type+" from Market Research, signal score "+n.score,ev:{vol:0,voc:0,comp:0,aov:30000,days:21}})};
+const fromVoc=id=>{const v=DB.voc.find(x=>x.id===id);toIdea("voc",{topic:v.topic,tk:v.tk,product:v.product,region:v.region,lang:v.lang,evidence:v.count+" customer "+(v.type==="objection"?"objections":"questions")+" this quarter",ev:{vol:0,voc:v.count,comp:DB.compPosts.filter(p=>p.tk===v.tk).length,aov:0,days:null}})};
+const fromQuery=id=>{const q=DB.queries.find(x=>x.id===id);toIdea("search",{topic:"Content for \""+q.q+"\"",tk:q.tk,evidence:N(q.vol)+" searches a month",ev:{vol:q.vol,voc:DB.voc.filter(v=>v.tk===q.tk).reduce((a,v)=>a+v.count,0),comp:DB.compPosts.filter(p=>p.tk===q.tk).length,aov:0,days:null},channels:["YouTube","LinkedIn"]})};
+const docTks=d=>String(d.tks||"").split(",").map(x=>x.trim()).filter(Boolean);
+const fromDoc=tk=>{const cd=DB.docs.filter(d=>!isOwn(d)&&docTks(d).includes(tk)).length;toIdea("catalog",{topic:(TKN[tk]||tk)+": what we offer and how it compares",tk,product:TKN[tk]||"",evidence:cd?cd+" competitor documents cover this":"In our catalog, nothing published",ev:{vol:0,voc:DB.voc.filter(v=>v.tk===tk).reduce((a,v)=>a+v.count,0),comp:DB.compPosts.filter(p=>p.tk===tk).length,aov:0,days:null},channels:["LinkedIn","Website"]})};
+async function indexDoc(id){const d=DB.docs.find(x=>x.id===id);try{const r=await api.connector("ai","extract-catalog",{docId:id});d.tks=(r.tks||[]).join(",");d.status="indexed";await api.save("docs",d);show("library")}catch(e){alert("Indexing needs the backend, which reads the file from S3 and tags the products: "+e.message)}}
+const fromComp=tk=>{const a=DB.compAds.find(x=>x.tk===tk);toIdea("competitor",{topic:"Our answer on: "+(a?.angle||tk),tk,evidence:"Competitor ad has run for "+(a?ago(a.start):0)+" days",ev:{vol:0,voc:0,comp:DB.compPosts.filter(p=>p.tk===tk).length,aov:0,days:null}})};
+const setW=(k,v)=>api.setting("weights",{...DB.settings.weights,[k]:v}).then(()=>show("sources"));
+
+/* ===== DERIVED NUMBERS (attribution, answered status, alerts) ===== */
+const roll=(rows,key)=>{const a={};rows.forEach(p=>{const k=typeof key==="function"?key(p):p[key],x=a[k]=a[k]||{n:0,reach:0,clicks:0,leads:0,quotes:0,qv:0,orders:0,rev:0};x.n++;x.reach+=p.reach||0;x.clicks+=p.clicks||0;x.leads+=p.leads||0;x.quotes+=p.quotes||0;x.qv+=p.quoteValue||0;x.orders+=p.orders||0;x.rev+=p.revenue||0});return a};
+const answered=tk=>{const p=DB.library.filter(l=>l.tk===tk).sort((a,b)=>b.published.localeCompare(a.published))[0];return !p?"none":ago(p.published)>CONFIG.STALE_DAYS?"stale":"yes"};
+const qOpen=i=>["suggested","approved","production"].includes(i.status);
+function alerts(){const A=[],fm=fits();
+ DB.ideas.filter(i=>qOpen(i)&&cpBlocked(i)).forEach(i=>A.push(["bad","Fix first",`${i.landing} is not delivering form fills, so "${i.topic}" cannot go live. ${cpOf(i).note}.`,"pipeline"]));
+ [...DB.voc].filter(v=>["question","objection"].includes(v.type)&&answered(v.tk)==="none").sort((a,b)=>b.count-a.count).slice(0,3).forEach(v=>A.push(["warn","Unanswered",`${v.count} customers raised "${v.topic}" and there is no published piece on it.`,"voc"]));
+ DB.events.filter(e=>e.tk&&e.type!=="Holiday"&&(new Date(e.date)-Date.now())/864e5<=60&&!DB.ideas.some(i=>i.tk===e.tk&&["approved","production"].includes(i.status)&&i.ev.days!=null)).forEach(e=>A.push(["warn","Event coming",`${e.name} is in ${Math.round((new Date(e.date)-Date.now())/864e5)} days and no content for it is approved.`,"calendar"]));
+ DB.compAds.filter(a=>a.live==="yes"&&ago(a.start)>=CONFIG.LONG_RUN_DAYS&&!DB.library.some(l=>l.tk===a.tk&&ago(l.published)<180)).forEach(a=>A.push(["warn","Competitor",`${a.comp} has run "${a.angle}" for ${ago(a.start)} days and you have nothing recent on it.`,"comp"]));
+ {const own=new Set(DB.docs.filter(isOwn).flatMap(docTks));new Set(DB.docs.filter(d=>!isOwn(d)).flatMap(docTks)).forEach(tk=>{if(!own.has(tk))A.push(["warn","Catalog gap",`Competitors list ${TKN[tk]||tk} and we have no document on it. Add a document or decide to skip it.`,"library"])})}
+ DB.docs.filter(d=>d.status==="pending").forEach(d=>A.push(["warn","Not indexed",`${d.name} is waiting to be indexed, so recommendations cannot use it yet.`,"library"]));
+ DB.pages.filter(p=>p.prev&&(p.clicks-p.prev)/p.prev<=-.25).forEach(p=>A.push(["warn","Losing clicks",`${p.url} lost ${Math.round((p.prev-p.clicks)/p.prev*100)} percent of its clicks. Refresh it.`,"search"]));
+ return A}
+
+/* ===== RECOMMENDATION SECTIONS, built from the document library ===== */
+const RSEC=[["ideas","All ideas"],["linkedin","LinkedIn posts"],["instagram","Instagram"],["blog","Blog"],["video","Video"],["facebook","Facebook"],["gads","Google Ads"],["meta","Meta Ads"],["whatsapp","WhatsApp"],["email","Email"],["trends","Trend charts"],["problems","Problems"],["apps","Applications"]],
+RCH={linkedin:["LinkedIn","LinkedIn posts"],instagram:["Instagram","Instagram"],blog:["Website","Blog articles"],video:["YouTube","Video"]},
+RUL={linkedin:"LinkedIn",instagram:"Instagram",blog:"Website",video:"YouTube",facebook:"Facebook",gads:"Google Ads",meta:"Meta Ads",whatsapp:"WhatsApp",email:"Email"};
+let RP=null,RPERR="";
+const IC={search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',eye:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',check:'<path d="M5 12l5 5 9-10"/>',mail:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',gads:'<path d="M3 11v3h3l8 5V6L6 11zM17 9a4 4 0 0 1 0 6"/>',facebook:'<circle cx="12" cy="12" r="9"/><path d="M14 8h-1.5A1.5 1.5 0 0 0 11 9.5V21M8.5 12.5h5.5"/>',meta:'<path d="M12 12c-2-3-3-4.5-5-4.5a4.5 4.5 0 0 0 0 9c2 0 3-1.5 5-4.5s3-4.5 5-4.5a4.5 4.5 0 0 1 0 9c-2 0-3-1.5-5-4.5z"/>',whatsapp:'<path d="M4 20l1.3-4A8 8 0 1 1 8 18.7z"/><path d="M9 9.5c.5 2 2.5 4 5 5"/>',email:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',layers:'<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',ideas:'<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/>',linkedin:'<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 11v6M8 7.5v.01M12 17v-6M12 13a3 3 0 0 1 6 0v4"/>',instagram:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',blog:'<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h7"/>',video:'<circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5z"/>',trends:'<path d="M4 20V4M4 20h16M8 16v-5M13 16V8M18 16v-3"/>',problems:'<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>',apps:'<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',users:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.5 3-6 6.5-6s6.5 2.5 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.3c2 .7 3.5 2.6 3.5 5.7"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',bolt:'<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',heart:'<path d="M12 20s-8-5-8-11a4.5 4.5 0 0 1 8-2.5A4.5 4.5 0 0 1 20 9c0 6-8 11-8 11z"/>',flag:'<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',xc:'<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',factory:'<path d="M3 21V10l6 4v-4l6 4V6h3v15zM7 21v-3M11 21v-3M15 21v-3"/>',help:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17v.01"/>'},
+ico=(n,s=18)=>`<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${IC[n]||""}</svg>`,
+rsBar0=()=>`<div class="rts">${RSEC.map(([k,l])=>`<button class="rt ${(F.rs||"ideas")===k?"on":""}" onclick="F.rs='${k}';show('recs')">${ico(k)}<span>${l}</span></button>`).join("")}</div>`;
+const RMS=[["all","All sources","Both lists: library based first, then rules based."],["rag","RAG based","Built from your Tritorc document library."],["rules","Rules based","The earlier engine, scored from search, customer and competitor data."]];
+const rmBar=()=>{const k=F.rm||"all";return `<div class="rmb"><span class="rml">${ico("layers",16)}Source</span><div class="seg2">${RMS.map(([v,l,t])=>`<button class="${k===v?"on":""}" title="${t}" onclick="F.rm='${v}';show('recs')">${l}</button>`).join("")}</div><span class="sub">${RMS.find(x=>x[0]===k)[2]}</span></div>`};
+const rsBar=()=>{const s=F.rs||"ideas";return ((s==="ideas"||RUL[s])?rmBar():"")+rsBar0()};
+async function rpLoad(force){if(RP&&!force)return;try{RP=await api._f("/recs/plan");RPERR=""}catch(e){RP=null;RPERR=e.message}}
+async function rpReload(){RP=null;if($("#rp"))$("#rp").innerHTML='<p class="muted">Rebuilding from the library…</p>';await rpLoad(true);rpDraw()}
+const rpFoot=()=>RP?`<p class="muted">Built from ${RP.corpus.ours} Tritorc documents (${RP.corpus.angles} content angles, ${RP.corpus.segments} customer segments, ${RP.corpus.industries} industries, ${RP.corpus.applications} applications) and ${RP.corpus.reading} reading-material documents. Ranked with Search Console, customer questions, competitor activity and what is already published. <a href="#" onclick="rpReload();return false">Rebuild</a></p>`:"";
+const rpCheck=x=>{if(!x||x.level==="na")return"";const L={strong:["ok","Backed by our library"],some:["warn","Thin support in our library"],none:["bad","Not found in our library"],brand:["mut","Brand search"]}[x.level];return pill(L[0],L[1])+(x.docs.length?`<span class="sub">${x.docs.slice(0,2).map(d=>rpDoc(d.docId,d.doc)).join(" · ")}</span>`:"")};
+function rpDraw(){const el=$("#rp"),k=F.rs||"ideas",rm=F.rm||"all",lc=()=>document.querySelectorAll(".lc").forEach(e=>{e.innerHTML=rpCheck(RP&&RP.ideas[e.dataset.id])});
+ if(k==="ideas"){const x=$("#rpx");if(x)x.innerHTML=rm==="rules"?"":!RP?`<div class="panel"><p class="muted">${esc(RPERR||"Reading the library…")}</p></div>`:rpMerged();lc();return}
+ if(!el)return;
+ if(RUL[k]){el.innerHTML=rpBoth(k,rm);lc();return}
+ if(!RP){el.innerHTML=`<div class="panel"><p>${esc(RPERR||"Could not load the recommendations.")}</p></div>`;return}
+ el.innerHTML=({trends:rpTrends,problems:rpProblems,apps:rpApps}[k]||(()=>""))()+rpFoot()}
+const RMAP={LinkedIn:"linkedin",Instagram:"instagram",Website:"blog",YouTube:"video"};
+const rpHead=(cls,tag,title,sub)=>`<div class="sech"><span class="tag ${cls}">${tag}</span><b>${title}</b><span class="sub">${sub}</span></div>`;
+function rpRules(k){const ch=RUL[k],fm=fits(),list=DB.ideas.filter(i=>i.status==="suggested"&&i.channels.includes(ch)).map(i=>({i,s:score(i,fm),f:factors(i,fm)})).sort((a,b)=>b.s-a.s);
+ return rpHead("rb","Rules based","Earlier engine: "+esc(ch),list.length+" idea"+(list.length===1?"":"s"))+(list.length?`<p class="sub">Scored from collected evidence with your weights under Data sources &amp; API. Each chip names its source.</p><div class="cards">${list.map(ruleCard).join("")}</div><p class="muted">* manual override of the computed value</p>`:`<div class="panel empty"><p>No rules based ideas for ${esc(ch)} yet.</p><span class="sub">They appear here when search, customer or competitor data points to a ${esc(ch)} topic.</span></div>`)}
+function rpBoth(k,rm){const ch=RUL[k],rag=!!RCH[k]&&rm!=="rules";let o="";
+ if(rag)o+=RP?rpHead("rg","RAG based","From your library",RP.channels[k].length+" recommendations")+rpChan(k):`<div class="panel"><p>${esc(RPERR||"Reading the library…")}</p></div>`;
+ else if(rm==="rag"&&!RCH[k])o+=`<div class="panel empty"><h2>No RAG based list for ${esc(ch)} yet</h2><span class="sub">RAG based recommendations come from your library documents, and the library has no ${esc(ch)} specific material yet. Choose Rules based or All sources to see the earlier ideas for this channel.</span></div>`;
+ if(rm!=="rag")o+=rpRules(k);
+ return o+(rag&&RP?rpFoot():"")}
+function rpMerged(){const keys=F.ch?(RMAP[F.ch]?[RMAP[F.ch]]:[]):Object.values(RMAP),all=keys.flatMap(k=>RP.channels[k].slice(0,F.ch?10:4).map((x,i)=>({x,k,i}))).sort((a,b)=>b.x.score-a.x.score);
+ if(!all.length)return `<div class="panel empty"><p>No RAG based list for ${esc(F.ch||"this channel")} yet.</p><span class="sub">RAG based recommendations exist for LinkedIn, Instagram, Blog and Video.</span></div>`;
+ return rpHead("rg","RAG based","From your library",F.ch?all.length+" recommendations":"Top "+all.length+" across LinkedIn, Instagram, Blog and Video. Open a channel tab for the full ranked list.")+`<div class="cards">${all.map(({x,k,i})=>rpCard(x,k,i)).join("")}</div>`}
+const rpDoc=(id,label)=>id?`<a href="${CONFIG.API_BASE}/library/file/${id}?view=1" target="_blank" rel="noopener" title="Open the document">${esc(label)} &#8599;</a>`:esc(label);
+const rpPri=i=>i<3?pill("bad","#"+(i+1)+" · Do first"):i<7?pill("warn","#"+(i+1)+" · Next"):pill("mut","#"+(i+1)+" · Later");
+const rpCard=(x,ch,i)=>`<div class="card"><div class="sc"><b>${x.score}</b><span>score</span></div><div>${rpPri(i)} <span class="tag rg">RAG based · ${esc(RCH[ch][0])}</span> <span class="tag">${esc(x.tkLabel||"General")}</span> <span class="muted">${esc(x.audience.slice(0,2).concat(x.industries.slice(0,2)).join(", "))}</span><h3>${esc(x.angle)}</h3><p><b>Format:</b> ${esc(x.format)}</p>
+ ${x.hooks.length?`<p class="sub">Hook options, from your LinkedIn hooks file</p>${x.hooks.map(h=>`<div class="qt">${esc(h.filled)}</div>`).join("")}`:""}
+ ${x.queries.length?`<p class="sub">Target searches, from Search Console</p><div class="chips">${x.queries.map(q=>`<span class="tag">${esc(q.q)} · ${N(q.impr)} impr${q.pos?" · position "+Math.round(q.pos):""}</span>`).join("")}</div>`:""}
+ ${x.facts.length?`<p class="sub">Facts to use, from our library</p>${x.facts.map(f=>`<div class="qt">${esc(f.snippet)}<span class="sub">Source: ${rpDoc(f.docId,f.doc)}</span></div>`).join("")}`:""}
+ <p class="sub">Why it ranks here</p><div class="chips">${x.why.map(w=>`<span class="tag why">${esc(w)}</span>`).join("")}</div>
+ ${x.sources.length?`<p class="sub">Raised in: ${x.sources.map(s=>rpDoc(s.docId,s.name)).join(" · ")}</p>`:""}
+ <button class="btn pri sm" onclick="rpDraft('${x.id}','${ch}')" title="Writes the post and the slide graphics from the facts above. Uses Groq, and falls back to a local draft if Groq is unavailable.">Draft with AI</button> <button class="btn sm" onclick="rpIdea('${x.id}','${ch}')" title="Copies this into your All ideas list so you can approve it and plan it. Nothing is published.">Create idea</button></div></div>`;
+function rpChan(ch){const c=RP.channels[ch],[,lab]=RCH[ch],pb=RP.playbooks[ch]||[],note={linkedin:"Hook options come from your LinkedIn hooks collection. Facts come from Tritorc documents only.",instagram:"Short visual formats rank higher here: a checklist, a mistake, a job you can see. Commercial and paperwork topics rank lower.",blog:"Target searches are real queries from Search Console that match the topic.",video:"Process topics rank higher because they show the work on site."}[ch];
+ return `<div class="panel"><h2>${lab}: what to make next</h2><span class="sub">${note}</span>${pb.length?`<p class="sub">Reading material to use for this channel: ${pb.map(d=>rpDoc(d.docId,d.doc)).join(" · ")}</p>`:`<p class="sub">Your reading material has nothing specific on this channel yet. Add some in the Library to sharpen these.</p>`}
+ <p class="sub"><b>Sorted by priority.</b> #1 is the strongest. The score adds up search demand, customer questions, competitor activity, how many library documents raise the topic, and whether a similar piece is already published. <b>Create idea</b> copies a recommendation into your All ideas list, with its evidence, so you can approve it and plan it. Nothing is published.</p></div><div class="cards">${c.map((x,i)=>rpCard(x,ch,i)).join("")||'<p class="muted">Nothing yet.</p>'}</div>`}
+function rpIdea(id,ch){const x=RP.channels[ch].find(a=>a.id===id);if(x)openForm("ideas",{...BLANK,topic:x.angle,product:x.tkLabel,tk:x.tk,source:"library",evidence:x.why.slice(0,3).join("; "),channels:[RCH[ch][0]],vertical:x.industries[0]||""})}
+function rpIdeaApp(ai,k){const a=RP.applications[ai],x=a.angles[k];if(x)openForm("ideas",{...BLANK,topic:x.angle,product:a.labels[0]||a.name,tk:a.tks[0]||"",source:"library",evidence:"From the "+a.name+" application document",channels:["LinkedIn","Website"]})}
