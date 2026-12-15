@@ -1,0 +1,1 @@
+{"name":"content-engine-backend","private":true,"version":"1.0.0","dependencies":{"mongodb":"^7.10.0"}}
