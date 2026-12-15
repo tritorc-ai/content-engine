@@ -186,7 +186,7 @@ module.exports = function (ctx) {
     const P = pin(c)[ch]; if (!P) return false;
     if (ch === 'linkedin') { const slug = sq((/linkedin\.com\/posts\/([^_\/?#]+)/.exec(link) || [])[1]); return !!slug && slug === sq(P); }
     const seg = ((/instagram\.com\/([^\/?#]+)\//i.exec(link) || [])[1] || '').toLowerCase(); if (seg && !BADIG.test(seg)) return seg === P.toLowerCase();
-    const h = P.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); return new RegExp('\\b(?:photo|video|reel|post|carousel)s?\\s+by\\s+' + h + '(?![\\w.])|(?:^|[^\\w.@])' + h + '(?:.s profile picture|\\s+on\\s+instagram)|\\(@' + h + '\\)', 'i').test(String(text)); // post links do not show the account, but Google's snippet says "Photo by <account> on <date>"; a tag or mention by someone else does not count
+    const h = P.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); return new RegExp('\\b(?:photo|video|reel|post|carousel)s?\\s+by\\s+' + h + '\\s+on\\s+[A-Z][a-z]+\\s+\\d{1,2}\\b|\\(@' + h + '\\)', 'i').test(String(text)); // post links do not show the account, but Google's snippet says "Photo by <account> on <date>"; a profile picture, tag or mention does not count
   }
   function refilterSocial() { const has = (c, ch) => parseTasks(c.tasks).some(t => t.ch === ch); for (const c of CFG.competitors) { const rec = ST.comps[c.id]; if (!rec || !rec.social) continue; for (const ch of ['linkedin', 'instagram']) { const st = rec.social[ch]; if (!st || has(c, ch)) continue; for (const [k, it] of Object.entries(st)) if (!acceptSocial(c, rec, ch, it.text, it.url)) delete st[k]; } if (rec.social.youtube && !String(c.youtube || '').trim() && !has(c, 'youtube')) delete rec.social.youtube; } }
   const SERP_MAX = 10; // hard cap of searches per run
