@@ -478,3 +478,97 @@ async function authGate(req, res, p, M) {
   }
   return U;
 }
+
+let bootAt = 0, booting = false; try { if (DB.library.length) bootAt = fs.statSync(path.join(DATA, 'db.json')).mtimeMs; } catch { }
+http.createServer(async (req, res) => {
+  const u = new URL(req.url, ORIGIN), p = u.pathname, q = Object.fromEntries(u.searchParams), M = req.method;
+  try {
+    const AU = await authGate(req, res, p, M); if (!AU) return;
+    if (p.startsWith('/digest') && await DIGEST.route(req, res, p, M)) return;
+    if (p.startsWith('/recs') && await RECS.route(req, res, p, M, AU)) return;
+    if (p.startsWith('/library') && await LIB.route(req, res, p, M, AU)) return;
+    if (M === 'GET' && (p === '/' || p === '/index.html')) { let h = fs.readFileSync(HTML, 'utf8'); h = h.replace('API_BASE:""', 'API_BASE:location.origin'); return send(res, 200, h, 'text/html; charset=utf-8'); }
+    if (M === 'GET' && p === '/bootstrap' && !q.fresh && bootAt) { if (Date.now() - bootAt > 300000 && !booting) { booting = true; fetch(SELF + '/bootstrap?fresh=1', { headers: { cookie: req.headers.cookie || '' } }).catch(() => { }).finally(() => { booting = false; }); } return send(res, 200, DB); }
+    if (M === 'GET' && p === '/bootstrap') { try { await syncSearch(); } catch (e) { console.log('syncSearch: ' + e.message); } try { await syncPosts(); } catch (e) { console.log('posts: ' + e.message); } try { await syncBlog(); } catch (e) { console.log('blog: ' + e.message); } try { await syncMetaAds(); } catch (e) { console.log('metaads: ' + e.message); } try { await syncVoc(); } catch (e) { console.log('syncVoc: ' + e.message); } try { const rc = await runoCalls(); DB.voc = DB.voc.filter(v => !String(v.id).startsWith('runo-')); rc.regions.forEach(([rg, n]) => DB.voc.push({ id: 'runo-r-' + rg.replace(/\W+/g, '-'), tk: '', topic: 'Phone calls answered from ' + rg + ' (topic not available: Runo AI analysis is out of credits)', product: '', type: 'question', count: n, chg: 0, region: rg, lang: 'en', srcs: { outlook: 0, zendesk: 0, runo: n, gmb: 0 } })); saveDB(); } catch (e) { console.log('runo: ' + e.message); } try {
+    const ix = await runoInteractions(); DB.voc = DB.voc.filter(v => !String(v.id).startsWith('rx-'));
+    const g = new Map(); for (const x of ix) { if (!x.tk && !x.it) continue; const key = x.tk + '|' + (x.it ? x.it[2] : 'general'), e = g.get(key) || { tk: x.tk, it: x.it, n: 0 }; e.n++; g.set(key, e); }
+    for (const [key, e] of g) DB.voc.push({ id: 'rx-' + key.replace(/[^a-z0-9]+/gi, '-'), tk: e.tk, topic: (TKN_NAME[e.tk] || 'General') + ': ' + (e.it ? e.it[2] : 'enquiries') + ' (sales call notes)', product: TKN_NAME[e.tk] || '', type: e.it ? e.it[1] : 'question', count: e.n, chg: 0, region: 'Global', lang: 'en', srcs: { outlook: 0, zendesk: 0, runo: e.n, gmb: 0 } });
+    const st = {}; ix.forEach(x => { if (x.status) st[x.status] = (st[x.status] || 0) + 1; }); runoStatus = Object.entries(st).sort((a, b) => b[1] - a[1]);
+    saveDB(); console.log('runo interactions: ' + ix.length + ', with notes ' + ix.filter(x => x.hasNote).length);
+  } catch (e) { console.log('runo interactions: ' + e.message); }
+  try {
+    const g = JSON.parse(fs.readFileSync(path.join(DATA, 'gmb.json'), 'utf8')); DB.voc = DB.voc.filter(v => !String(v.id).startsWith('gmb-'));
+    for (const l of g.locations) { const ok = l.reviews - l.low; if (ok > 0) DB.voc.push({ id: 'gmb-p-' + l.name.replace(/W+/g, '-'), tk: '', topic: 'Google reviews, ' + l.name + ': praise and good ratings', product: '', type: 'praise', count: ok, chg: 0, region: l.region, lang: 'en', srcs: { outlook: 0, zendesk: 0, runo: 0, gmb: ok } }); if (l.low) DB.voc.push({ id: 'gmb-o-' + l.name.replace(/W+/g, '-'), tk: '', topic: 'Google review, ' + l.name + ': ' + l.lowTopic, product: '', type: 'objection', count: l.low, chg: 0, region: l.region, lang: 'en', srcs: { outlook: 0, zendesk: 0, runo: 0, gmb: l.low } }); }
+    saveDB();
+  } catch (e) { console.log('gmb: ' + e.message); }
+  try { await syncCompetitors(); } catch (e) { console.log('syncCompetitors: ' + e.message); }
+  try { await syncChannels(); } catch (e) { console.log('syncChannels: ' + e.message); }
+  if (LIB.ready()) try { await LIB.refresh(); DB.docs = DB.docs.filter(x => !String(x.id).startsWith('lib-')).concat(LIB.engineDocs()); saveDB(); } catch (e) { console.log('library: ' + e.message); }
+  bootAt = Date.now(); return send(res, 200, DB); }
+    if (M === 'GET' && p === '/connections') { const o = {}; for (const id of Object.keys(SEC)) o[id] = view(id); return send(res, 200, o); }
+    let m;
+    if ((m = p.match(/^\/connections\/(\w+)$/))) {
+      const id = m[1], b = M === 'PUT' ? await readBody(req) : {};
+      if (M === 'DELETE') { delete SEC[id]; saveSec(); return send(res, 200, { ok: true }); }
+      if (M === 'PUT') {
+        const s = SEC[id] = SEC[id] || {};
+        if (b.removeSite) s.sites = (s.sites || []).filter(x => x.id !== b.removeSite);
+        else {
+          const f = b.fields || {};
+          if (id === 'erpnext') { s.sites = s.sites || []; let x = b.site && s.sites.find(y => y.id === b.site); if (!x) { x = { id: crypto.randomBytes(3).toString('hex') }; s.sites.push(x); } for (const k of ['name', 'url', 'key', 'secret']) if (f[k]) x[k] = k === 'url' ? f[k].replace(/\/$/, '') : f[k]; }
+          else for (const k in f) { if (SECRET_KEYS.has(k)) { if (f[k]) (s.secrets = s.secrets || {})[k] = f[k]; } else (s.vals = s.vals || {})[k] = f[k]; }
+        }
+        s.test = null; saveSec(); return send(res, 200, view(id));
+      }
+    }
+    if (M === 'POST' && (m = p.match(/^\/connections\/(\w+)\/test$/))) { const r = await testConn(m[1]); (SEC[m[1]] = SEC[m[1]] || {}).test = { at: new Date().toISOString(), ok: r.ok, msg: r.message }; saveSec(); return send(res, 200, r); }
+    if (M === 'PUT' && p === '/settings') { Object.assign(DB.settings, await readBody(req)); saveDB(); return send(res, 200, DB.settings); }
+    if (M === 'GET' && p === '/reports') { if (['clicks', 'pos'].includes(q.metric)) { try { return send(res, 200, await gscSeries(q.metric, q.from, q.to, q.gran)); } catch (e) { console.log('reports ' + q.metric + ': ' + e.message); return send(res, 200, []); } } if (q.metric === 'rev') { try { return send(res, 200, await erpSalesSeries(q.from, q.to, q.gran)); } catch (e) { console.log('reports rev: ' + e.message); return send(res, 200, []); } } if (q.metric === 'pub') { try { await syncPosts(); await syncBlog(); await syncMetaAds(); } catch (e) { console.log('pub: ' + e.message); } const m = new Map(); DB.library.filter(x => x.published >= q.from && x.published <= q.to).forEach(x => { const k = bucket(x.published, q.gran); m.set(k, (m.get(k) || 0) + 1); }); return send(res, 200, [...m.entries()].sort().map(([t, v]) => ({ t, v }))); }
+ if (q.metric === 'voc') { try { const m = new Map(), add = (d, n) => { if (d >= q.from && d <= q.to) { const k = bucket(d, q.gran); m.set(k, (m.get(k) || 0) + n); } }; await zdSeries('2000-01-01', '2999-01-01', 'day'); zdCache.dates.forEach(d => add(d, 1)); try { (await runoCalls()).list.filter(x => x.du > 0).forEach(x => add(x.d, 1)); } catch (e) { } return send(res, 200, [...m.entries()].sort().map(([t, v]) => ({ t, v }))); } catch (e) { console.log('reports voc: ' + e.message); return send(res, 200, []); } } if (q.metric === 'idx') { try { await LIB.records(); const added = LIB.engineDocs().map(d => { const t = Date.parse(d.added); return isNaN(t) ? '' : new Date(t).toISOString().slice(0, 10); }).filter(Boolean).sort(), last = new Map(); let n = 0; for (let t = Date.parse(q.from + 'T00:00:00Z'), end = Date.parse(q.to + 'T00:00:00Z'); t <= end; t += 864e5) { const day = new Date(t).toISOString().slice(0, 10); while (n < added.length && added[n] <= day) n++; last.set(bucket(day, q.gran), n); } return send(res, 200, [...last.entries()].sort().map(([t, v]) => ({ t, v }))); } catch (e) { console.log('reports idx: ' + e.message); return send(res, 200, []); } } if (q.metric === 'leads') { try { return send(res, 200, await ga4Leads(q.from, q.to, q.gran)); } catch (e) { console.log('reports leads: ' + e.message); return send(res, 200, []); } } return send(res, 200, []); }
+    if (M === 'GET' && p === '/changes') return send(res, 200, await changesFeed(q.from || '2000-01-01', q.to || '2999-01-01'));
+    if (M === 'POST' && (m = p.match(/^\/connectors\/(\w+)\/([\w-]+)$/))) return send(res, 200, await connector(m[1], m[2], await readBody(req)));
+    if (M === 'GET' && p === '/meta/summary') return send(res, 200, await metaSummary(+q.days || 30));
+    if (M === 'GET' && p === '/erp/customers') return send(res, 200, await erpCustomers());
+    if (M === 'GET' && p === '/customers') {
+      const rows = await erpCustomers();
+      return send(res, 200, `<!doctype html><meta charset=utf-8><title>Customers from ERP Next</title><style>body{font:14px Inter,Arial;margin:24px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 10px;text-align:left}td.n{text-align:right}</style><h2>Customers from ERP Next</h2><table><tr><th>Customer</th><th>Last purchase</th><th>Months ago</th><th>Last purchase amount</th><th>Total net value</th><th>Invoices</th></tr>${rows.map(c => `<tr><td>${esc(c.name || c.customer)}</td><td>${esc(c.lastDate || '-')}</td><td class=n>${c.monthsAgo ?? '-'}</td><td class=n>${c.lastAmount.toLocaleString()} ${esc(c.currency)}</td><td class=n>${c.total.toLocaleString()} ${esc(c.currency)}</td><td class=n>${c.invoices}</td></tr>`).join('')}</table>`, 'text/html; charset=utf-8');
+    }
+    if (M === 'GET' && p === '/oauth/google/start') {
+      const id = val('google', 'clientId'); if (!id) return send(res, 400, 'Save the Google OAuth client ID and secret first.', 'text/plain');
+      res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({ client_id: id, redirect_uri: ORIGIN + '/oauth/google/callback', response_type: 'code', access_type: 'offline', prompt: 'consent', scope: 'https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly' }) }); return res.end();
+    }
+    if (M === 'GET' && p === '/oauth/google/callback') {
+      const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code: q.code || '', client_id: val('google', 'clientId'), client_secret: sec('google', 'clientSecret'), redirect_uri: ORIGIN + '/oauth/google/callback', grant_type: 'authorization_code' }) });
+      const j = await r.json(); if (!r.ok || !j.refresh_token) return send(res, 400, 'Google sign-in failed: ' + esc(j.error_description || j.error || 'no refresh token'), 'text/plain');
+      (SEC.google.secrets = SEC.google.secrets || {}).refreshToken = j.refresh_token; saveSec(); gTok = { t: '', exp: 0 };
+      return send(res, 200, '<p style="font:16px Arial">Google is connected. You can close this tab and press Test.</p>', 'text/html; charset=utf-8');
+    }
+    if (M === 'GET' && p === '/voc/mentions') {
+      const out = [], rc = await runoCalls(); await syncVoc();
+      rc.list.filter(x => x.du > 0).forEach(x => out.push({ d: x.d, src: 'Runo', region: x.rg, type: x.ty === 'incoming' ? 'Incoming call' : 'Outgoing call', topic: 'Answered call, ' + Math.round(x.du / 6) / 10 + ' min, by ' + (x.by || 'team') + ' (topic not available)' }));
+      const c90 = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10);
+      zdRecs.filter(r => r.d >= c90).forEach(r => { const c = zdClass[r.id] || {}, lab = (c.tk || (c.it && c.it[2])) ? (TKN_NAME[c.tk] || 'General') + ': ' + (c.it ? c.it[2] : 'enquiry') : 'Chat opened, no topic stated'; out.push({ d: r.d, src: 'Zendesk', region: 'Global', type: 'Website chat', topic: lab }); });
+      try { const g = JSON.parse(fs.readFileSync(path.join(DATA, 'gmb.json'), 'utf8')); g.locations.forEach(l => { for (let i = 0; i < l.reviews; i++) out.push({ d: '', src: 'Google review', region: l.region, type: i < l.low ? 'Low rating' : (i < l.low + l.withText ? 'Review with text' : 'Rating only'), topic: l.name + (i < l.low ? ': ' + l.lowTopic : '') }); }); } catch (e) { }
+      out.sort((a, b) => String(b.d).localeCompare(String(a.d))); return send(res, 200, out);
+    }
+    if (M === 'GET' && p === '/live/googleads') return send(res, 200, await googleAds(+q.days || 30));
+    if (M === 'GET' && p === '/live/runo') return send(res, 200, await runoCalls());
+    if (M === 'GET' && p === '/live/zendesk') { await zdSeries('2000-01-01', '2999-01-01', 'month'); const d = zdCache.dates, c30 = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), c60 = new Date(Date.now() - 60 * 864e5).toISOString().slice(0, 10); const m = {}; d.forEach(x => { const k = x.slice(0, 7); m[k] = (m[k] || 0) + 1; }); return send(res, 200, { total: d.length, last30: d.filter(x => x >= c30).length, prev30: d.filter(x => x >= c60 && x < c30).length, byMonth: Object.entries(m).sort(), status: zdMeta.status, channel: zdMeta.channel }); }
+    if (M === 'GET' && p === '/zendesk/summary') return send(res, 200, await zdSummary());
+    if (M === 'GET' && p === '/oauth/zendesk/start') { if (!ZD_ID) return send(res, 400, 'Zendesk client is not in .env', 'text/plain'); res.writeHead(302, { Location: 'https://' + ZD_SUB + '.zendesk.com/oauth/authorizations/new?' + new URLSearchParams({ response_type: 'code', client_id: ZD_ID, redirect_uri: ORIGIN + '/oauth/zendesk/callback', scope: 'tickets:read' }) }); return res.end(); }
+    if (M === 'GET' && p === '/oauth/zendesk/callback') {
+      const r = await fetch('https://' + ZD_SUB + '.zendesk.com/oauth/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grant_type: 'authorization_code', code: q.code || '', client_id: ZD_ID, client_secret: ZD_SECRET, redirect_uri: ORIGIN + '/oauth/zendesk/callback', scope: 'tickets:read' }) });
+      const j = await r.json(); if (!r.ok || !j.access_token) return send(res, 400, 'Zendesk sign-in failed: ' + esc(j.error_description || j.error || r.status), 'text/plain');
+      SEC.zendesk = SEC.zendesk || { vals: { sub: ZD_SUB } }; const S = SEC.zendesk.secrets = SEC.zendesk.secrets || {}; S.token = j.access_token; if (j.refresh_token) S.refreshToken = j.refresh_token; saveSec();
+      return send(res, 200, '<p style="font:16px Arial">Zendesk is connected. You can close this tab.</p>', 'text/html; charset=utf-8');
+    }
+    if (M === 'GET' && /^\/oauth\/(meta|linkedin)\/start$/.test(p)) return send(res, 501, 'Sign-in for this service is not built into the backend yet.', 'text/plain');
+    if ((m = p.match(/^\/(\w+)(?:\/(\w+))?$/)) && COLL.includes(m[1])) {
+      const c = m[1], id = m[2];
+      if (M === 'POST') { const b = await readBody(req); b.id = b.id || crypto.randomBytes(4).toString('hex'); DB[c].push(b); saveDB(); return send(res, 200, b); }
+      if (M === 'PUT' && id) { const b = await readBody(req), i = DB[c].findIndex(x => x.id === id); if (i < 0) DB[c].push(b); else DB[c][i] = b; saveDB(); return send(res, 200, b); }
+      if (M === 'DELETE' && id) { DB[c] = DB[c].filter(x => x.id !== id); saveDB(); return send(res, 200, { ok: true }); }
+    }
+    send(res, 404, { error: 'not found' });
+  } catch (e) { send(res, e.status || 500, { error: e.message }); }
+}).listen(PORT, '127.0.0.1', () => console.log('Content Engine running at ' + ORIGIN + '  (customers table: ' + ORIGIN + '/customers)'));
