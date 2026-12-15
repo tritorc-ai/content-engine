@@ -257,3 +257,82 @@ module.exports = function (ctx) {
   const TX = (v, n) => String(v == null ? '' : v).replace(/[‐-―]/g, '-').replace(/[ \t]+\n/g, '\n').trim().slice(0, n);
   const LST = (v, n, m) => (Array.isArray(v) ? v : []).map(x => TX(typeof x === 'string' ? x : x && (x.text || x.step || x.point), m)).filter(Boolean).slice(0, n);
   const BUL = a => a.map(x => '• ' + x.replace(/^[•\-\*]\s*/, '')).join('\n');
+  /* one place that knows how each channel's parts are laid out, used for both Groq and local drafts */
+  function assemble(d, ch, card) {
+    const P = [], add = (label, text) => { text = String(text || '').trim(); if (text) P.push({ label, text }); };
+    if (ch === 'linkedin') { add('Hook', TX(d.hook, 200)); add('The problem', TX(d.problem, 500)); add('Why it happens', TX(d.cause, 500)); add('What works', BUL(LST(d.steps, 5, 220))); add('Takeaway', TX(d.takeaway, 300)); add('Question for readers', TX(d.question, 250)); }
+    else if (ch === 'instagram') { add('Hook', TX(d.hook, 150)); add('Key points', BUL(LST(d.points, 4, 200))); add('Call to action', TX(d.cta, 200)); }
+    else if (ch === 'blog') { add('Title', '# ' + TX(d.title, 120).replace(/^#+\s*/, '')); add('Search description', TX(d.meta, 170)); add('Introduction', TX(d.intro, 1500)); (Array.isArray(d.sections) ? d.sections : []).slice(0, 8).forEach((x, i) => x && add('Section ' + (i + 1), '## ' + TX(x.heading, 100) + '\n' + TX(x.body, 2000))); add('Checklist', '## Checklist\n' + BUL(LST(d.checklist, 8, 220))); (Array.isArray(d.faq) ? d.faq : []).slice(0, 5).forEach((x, i) => x && add('FAQ ' + (i + 1), 'Q: ' + TX(x.q, 200) + '\nA: ' + TX(x.a, 800))); add('Conclusion', TX(d.conclusion, 900)); }
+    else { add('Title', TX(d.title, 120)); (Array.isArray(d.scenes) ? d.scenes : []).slice(0, 8).forEach((x, i) => x && add('Scene ' + (i + 1) + (x.time ? ' · ' + TX(x.time, 20) : ''), 'Spoken: ' + TX(x.spoken, 400) + (x.onscreen ? '\nOn screen: ' + TX(x.onscreen, 120) : '') + (x.show ? '\nShow: ' + TX(x.show, 220) : ''))); }
+    const slides = ch === 'linkedin' || ch === 'instagram' ? (Array.isArray(d.slides) ? d.slides : []).slice(0, 8).map(x => ({ title: TX(x && x.title, 90), body: TX(x && x.body, 260) })).filter(x => x.title || x.body) : [];
+    const tags = (Array.isArray(d.hashtags) ? d.hashtags : []).map(h => TX(h, 40)).filter(Boolean).slice(0, 6);
+    return { headline: TX(d.headline || d.title || d.hook, 90) || card.angle, parts: P, words: P.map(p => p.text).join(' ').split(/\s+/).filter(Boolean).length, post: P.map(p => p.text).join('\n\n'), slides, imagePrompt: TX(d.image_prompt || d.imagePrompt, 400), hashtags: tags };
+  }
+  async function groqDraft(card, k, ch) {
+    const key = process.env.GROQ_API_KEY; if (!key) throw new Error('No Groq key is set on the server');
+    const model = await groqModel(key); let body = { model, messages: promptFor(card, k, ch), temperature: .3, max_tokens: ch === 'blog' ? 6000 : 3500, response_format: { type: 'json_object' } };
+    if (/gpt-oss/i.test(model)) body.reasoning_effort = 'low';
+    let lastErr = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const r = await fetch(GROQ + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(ch === 'blog' ? 80000 : 40000) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { if (r.status === 400 && (body.response_format || body.reasoning_effort)) { delete body.response_format; delete body.reasoning_effort; lastErr = 'Groq refused a request option'; continue; } throw new Error('Groq answered ' + r.status + (j.error && j.error.message ? ': ' + hideKey(j.error.message).slice(0, 140) : '')); }
+      const ch0 = (j.choices && j.choices[0]) || {}, d = parseJson(ch0.message && ch0.message.content);
+      if (!d) { lastErr = 'Groq returned a reply that could not be read (finish reason: ' + (ch0.finish_reason || 'unknown') + ')'; continue; }
+      const out = assemble(d, ch, card); if (out.parts.length < (ch === 'instagram' ? 2 : 3)) { lastErr = 'Groq returned an incomplete draft'; continue; } return { model, draft: out };
+    }
+    throw new Error(lastErr || 'Groq did not return a draft');
+  }
+  /* local template: only rearranges the library facts, never adds claims */
+  function parseFact(f) {
+    const m = f.snippet.match(/^(.*?)\.\s*Why it happens:\s*(.*?)\s*Method:\s*([\s\S]*)$/); if (m) return { kind: 'ch', title: m[1], why: m[2], method: m[3].replace(/ …$/, '') };
+    const q = f.snippet.match(/^Buyers ask:\s*(.*?\?)\s*Answer:\s*([\s\S]*)$/); if (q) return { kind: 'qa', q: q[1], a: q[2].replace(/ …$/, '') };
+    return { kind: 'raw', text: f.snippet };
+  }
+  function localDraft(card, ch) {
+    const fs = card.facts.map(parseFact), c1 = fs.find(f => f.kind === 'ch') || fs[0], c2 = fs.filter(f => f !== c1).find(f => f.kind === 'ch'), qa = fs.find(f => f.kind === 'qa');
+    const label = card.tkLabel || 'bolting and machining', tag = '#' + label.replace(/[^A-Za-z0-9]+/g, ''), ind = card.industries[0] || 'plant';
+    const prob = c1 ? (c1.kind === 'ch' ? c1.title + '.' : c1.kind === 'qa' ? c1.q : c1.text) : card.angle, why = c1 && c1.kind === 'ch' ? c1.why : '', fix = c1 && c1.kind === 'ch' ? c1.method : c1 && c1.kind === 'qa' ? c1.a : '';
+    const steps = [fix, c2 && `${c2.title}: ${c2.method}`].filter(Boolean).flatMap(t => t.split(/;\s+/)).map(t => t.replace(/\.$/, '')).filter(Boolean).slice(0, 4);
+    const cta = 'Share the joint or tube details and your outage dates with the Tritorc team and we will help you plan the job.';
+    const slides = [{ title: card.angle, body: label }, { title: 'The problem', body: prob }, why && { title: 'Why it happens', body: why }, fix && { title: 'What works', body: fix }, c2 && { title: c2.title, body: c2.method }, { title: 'Plan it early', body: cta }].filter(Boolean).slice(0, 6);
+    const d = { headline: card.angle, image_prompt: `Realistic industrial photo of ${label.toLowerCase()} work in progress at a ${ind.toLowerCase()} site, technicians in safety gear, natural light, no text, no logos`, slides };
+    if (ch === 'linkedin') Object.assign(d, { hook: card.angle, problem: prob, cause: why, steps, takeaway: cta, question: 'Which of these do you check first on your next outage?' });
+    else if (ch === 'instagram') Object.assign(d, { hook: card.angle, points: steps.slice(0, 3).length ? steps.slice(0, 3) : [prob], cta: 'Send us the job details and we will help you plan it.', hashtags: [tag, '#maintenance', '#reliability'] });
+    else if (ch === 'blog') {
+      const chs = fs.filter(f => f.kind === 'ch'), qas = fs.filter(f => f.kind === 'qa'), raws = fs.filter(f => f.kind === 'raw'), sec = [{ heading: 'The problem', body: prob }];
+      chs.forEach((f, i) => { if (i === 0) { if (f.why) sec.push({ heading: 'Why it happens', body: f.why }); if (f.method) sec.push({ heading: 'How it is managed', body: f.method.split(/;\s+/).join('. ').replace(/\.\s*\./g, '.') }); } else sec.push({ heading: f.title.replace(/\.$/, ''), body: [f.why, f.method].filter(Boolean).join(' ') }); });
+      raws.slice(0, 2).forEach(f => sec.push({ heading: 'Good to know', body: f.text.replace(/ …$/, '') }));
+      sec.push({ heading: 'Before you start', body: cta });
+      const faq = qas.slice(0, 4).map(f => ({ q: f.q, a: f.a })); if (!faq.length) faq.push({ q: 'What should we check first?', a: why || prob });
+      Object.assign(d, { title: card.angle, meta: TX(`${prob} ${why}`, 150), intro: `${prob} ${why}`.trim(), sections: sec.slice(0, 7), checklist: steps, faq, conclusion: cta, slides: [] });
+    }
+    else Object.assign(d, { title: card.angle, scenes: [{ time: '0-5 s', spoken: card.angle, onscreen: label, show: 'The job on site' }, { time: '5-25 s', spoken: prob, show: 'The problem as it looks on site' }, why && { time: '25-45 s', spoken: why }, fix && { time: '45-90 s', spoken: fix, show: 'The method, step by step' }, { time: 'Last 10 s', spoken: cta, onscreen: 'Talk to Tritorc' }].filter(Boolean), slides: [] });
+    return assemble(d, ch, card);
+  }
+  const readJson = req => new Promise(ok => { let b = ''; req.on('data', d => { b += d; if (b.length > 20000) req.destroy(); }); req.on('end', () => { try { ok(JSON.parse(b || '{}')); } catch { ok({}); } }); req.on('error', () => ok({})); });
+  async function draft(id, ch) {
+    const P = await planCached(); let card = (P.channels[ch] || []).find(c => c.id === id); if (!card) return { error: 'That recommendation is no longer in the list. Reload the page.', code: 404 };
+    const k = await knowledge(); if (ch === 'blog') { const ang = k.angles.find(x => x.id === card.id); if (ang) { const more = factsFor(k, ang, 6); if (more.length > card.facts.length) card = { ...card, facts: more }; } }
+    const now = Date.now(); stamps = stamps.filter(t => now - t < 60000);
+    let out, why = '';
+    if (stamps.length >= 20) why = 'Too many drafts in the last minute';
+    else { stamps.push(now); try { const g = await groqDraft(card, k, ch); out = { source: 'groq', model: g.model, draft: g.draft }; } catch (e) { why = hideKey(e.message || e).slice(0, 200); } }
+    if (!out) out = { source: 'local', model: '', reason: why, draft: localDraft(card, ch) };
+    let media = { photos: [], videos: [], logo: null, badges: [] }; try { media = await MEDIA.forCard(card, card.facts.map(f => f.snippet)); } catch (e) { media.error = String(e.message || e).slice(0, 120); }
+    return { ...out, channel: ch, angle: card.angle, tkLabel: card.tkLabel, facts: card.facts, sources: card.sources, media };
+  }
+  const INTEL = require('./compintel.js')({ getDB: ctx.getDB, LIB, cw: ctx.cw || (() => null), tksOf, stem, LABEL });
+  async function route(req, res, p, M, U) {
+    if (p === '/recs/plan' && M === 'GET') { try { PC = await plan(); PCAt = Date.now(); return send(res, 200, PC), true; } catch (e) { return send(res, 500, { error: String(e.message || e).slice(0, 300) }), true; } }
+    if (p === '/recs/draft' && M === 'POST') {
+      const b = await readJson(req); if (!b.id || !/^(linkedin|instagram|blog|video)$/.test(b.channel)) return send(res, 400, { error: 'Missing recommendation.' }), true;
+      try { const r = await draft(String(b.id), b.channel); return send(res, r.code || 200, r), true; } catch (e) { return send(res, 500, { error: hideKey(e.message || e).slice(0, 300) }), true; }
+    }
+    if (p === '/recs/competitors' && M === 'GET') { try { return send(res, 200, await INTEL.build()), true; } catch (e) { return send(res, 500, { error: hideKey(e.message || e).slice(0, 300) }), true; } }
+    const im = p.match(/^\/recs\/img\/([a-f0-9]{6,32})\/(\d{1,4})(\/mask)?$/);
+    if (im && M === 'GET') { try { await MEDIA.serve(res, send, im[1], +im[2], !!im[3]); } catch (e) { send(res, 500, { error: 'Could not read that picture.' }); } return true; }
+    return false;
+  }
+  return { route, plan, draft, localDraft };
+};
