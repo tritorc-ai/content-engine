@@ -90,3 +90,75 @@ module.exports = function (ctx) {
     return { id: d._id, name: nice(d.name).replace(/ and /g, ' and '), challenges, questions, angles };
   }
 
+  /* ---------- knowledge, rebuilt only when the library changes ---------- */
+  let K = null;
+  const isCraft = d => d.folder === 'Application guides' && !d.note;
+  const isOurs = d => d.folder !== 'Competitors' && d.folder !== '3D and tools' && !isCraft(d);
+  async function knowledge() {
+    const docs = await LIB.corpus(), sig = docs.length + ':' + docs.reduce((a, d) => a + (d.text || '').length, 0);
+    FILE_OK = new Set(docs.filter(d => LIB.fileExists(d)).map(d => d._id));
+    if (K && K.sig === sig) return K;
+    const segDocs = docs.filter(d => d.folder === 'Buyer personas and pain points' && /^0[1-7]_/.test(d.name)), indDocs = docs.filter(d => d.folder === 'Industry playbooks' && /^(0[1-9]|1\d)_/.test(d.name)), appDocs = docs.filter(d => /Applications\.zip/.test(d.note) && /^0[1-5]_/.test(d.name));
+    const segments = segDocs.map(parseSegment), industries = indDocs.map(parseIndustry);
+    const ours = buildIndex(docs.filter(isOurs).map(d => ({ doc: d, text: maskAngles(d.text.replace(FOOT, '')) })));
+    const craft = buildIndex(docs.filter(isCraft).map(d => ({ doc: d, text: d.text })));
+    /* content angles, merged when two documents say nearly the same thing */
+    const angles = []; const add = (text, src) => { text = clean(text); if (text.length < 15) return; const ts = new Set(toks(text)); let a = angles.find(x => jac(ts, x.tset) >= .6); if (!a) { a = { id: 'a' + angles.length, text, tset: ts, from: [] }; angles.push(a); } a.from.push(src); };
+    segments.forEach(s => s.angles.forEach(x => add(x, { type: 'segment', name: s.name, id: s.id }))); industries.forEach(s => s.angles.forEach(x => add(x, { type: 'industry', name: s.name, id: s.id })));
+    angles.forEach(a => { const t = tksOf(a.text); a.tks = t; a.tk = t[0] || ''; });
+    /* hook patterns from the LinkedIn hooks collection */
+    const hd = docs.find(d => /LinkedIn Hooks/i.test(d.name)); let hooks = [];
+    if (hd) { const body = hd.text.slice(Math.max(0, hd.text.search(/Amazing LinkedIn Hooks/i))); hooks = body.split('\n').map(clean).filter(l => l.length > 14 && l.length < 110 && /_{2,}|\.\.\.|…|\?$/.test(l) && !/\b(I|my|I’m|I'm|I’ve|me)\b|twitter|\bson\b|grand|mother|father|tomato|supplement|early ris|blogger|awesome|favou?rite|lessons|never|controversial|lose some|uncomfortable|fan of|wisdom/i.test(l) && !/^\(/.test(l) && (l.match(/_{2,}/g) || []).length === 1 && /\b(about|for|of|your|the)\s+_{2,}/i.test(l)); hooks = [...new Set(hooks)]; }
+    const apps = appDocs.map(d => { const t = d.text.replace(FOOT, ''), cnt = {}; Object.entries(TKX).forEach(([k, re]) => { cnt[k] = (t.toLowerCase().match(re) || []).length; }); const mx = Math.max(...Object.values(cnt)); return { id: d._id, name: nice(d.name), tks: Object.entries(cnt).filter(([, n]) => n >= Math.max(6, mx * .3)).sort((a, b) => b[1] - a[1]).map(x => x[0]), glance: cut(clean(between(t, /\n\s*1\.\s+The application at a glance[^\n]*\n/, NEXT)), 520), angle: cut(clean(between(t, /\n\s*\d{1,2}\.\s+Tritorc.s angle[^\n]*\n/, NEXT)), 720), guard: cut(clean(between(t, /\n\s*\d{1,2}\.\s+Proof points[^\n]*\n/, NEXT)), 720) }; });
+    /* clean, quotable facts: an industry challenge with its method, a buyer question with its answer, a buyer doubt with how to answer it */
+    const facts = []; const addF = (src, text, id) => { const ts = new Set(toks(text)); facts.push({ src, id, text: clean(text), ts, tk: tksOf(text)[0] || '' }); };
+    industries.forEach(i => { i.challenges.forEach(c => addF(i.name + ' industry playbook', `${c.title}. Why it happens: ${c.why} Method: ${c.method}`, i.id)); i.questions.forEach(q => addF(i.name + ' industry playbook', `Buyers ask: ${q.q} Answer: ${q.a}`, i.id)); });
+    segments.forEach(s => s.doubts.forEach(d => addF(s.name + ' customer segment', `Buyers doubt: ${d.q} How to answer: ${d.how}`, s.id)));
+    K = { sig, segments, industries, angles, hooks, apps, ours, craft, facts, kw: Object.fromEntries(docs.map(d => [d._id, { linkedin: (d.text.match(/linkedin/gi) || []).length, instagram: (d.text.match(/instagram|\breels?\b/gi) || []).length, blog: (d.text.match(/\bblog|\bseo\b/gi) || []).length, video: (d.text.match(/youtube|\bvideos?\b/gi) || []).length }])), nOurs: docs.filter(isOurs).length, nCraft: docs.filter(isCraft).length, builtAt: Date.now() };
+    return K;
+  }
+
+  /* ---------- evidence from connected sources ---------- */
+  const ago = d => Math.round((Date.now() - new Date(d)) / 864e5);
+  function evidence(DB) {
+    const qs = (DB.queries || []).filter(q => !/tritorc/i.test(q.q)).map(q => ({ q: q.q, impr: q.impr || 0, clicks: q.clicks || 0, pos: q.pos || 0, ts: new Set(toks(q.q)), tk: q.tk || (tksOf(q.q)[0] || '') }));
+    const voc = {}, comp = {}, pub = {};
+    (DB.voc || []).filter(v => v.tk && ['question', 'objection', 'rfq'].includes(v.type)).forEach(v => { voc[v.tk] = (voc[v.tk] || 0) + (v.count || 0); });
+    (DB.compAds || []).forEach(a => { if (a.tk) comp[a.tk] = (comp[a.tk] || 0) + (a.live === 'yes' ? 2 : 1); });
+    (DB.compPosts || []).forEach(p => { if (p.tk) comp[p.tk] = (comp[p.tk] || 0) + 1; });
+    const pubs = (DB.library || []).map(l => ({ title: l.title, date: l.published, tk: l.tk, url: l.url, ts: new Set(toks(l.title)) }));
+    pubs.forEach(p => { if (p.tk && ago(p.date) <= 365) pub[p.tk] = (pub[p.tk] || 0) + 1; });
+    return { qs, voc, comp, pubs, pub };
+  }
+  const relevantQueries = (E, ts, tk) => E.qs.filter(q => { const o = overlap(q.ts, ts); return q.ts.size && (o >= 2 || (o >= 1 && tk && q.tk === tk)); }).sort((a, b) => b.impr - a.impr);
+  const covered = (E, ts) => { let best = null, bj = 0; for (const p of E.pubs) { const j = jac(ts, p.ts); if (j > bj) { bj = j; best = p; } } return bj >= .4 ? { title: best.title, date: best.date, url: best.url } : null; };
+
+  /* ---------- scoring of content angles ---------- */
+  const CUE = {
+    list: /checklist|\b\d+\b|steps?\b|checks?\b|mistakes?|causes?|questions|ways|signs/i, process: /how to|how it|method|install|remov|retub|machin|cutting|hot tap|tighten|seiz|procedure|safe|on[- ]site|walk|demonstrat|vs\b|torque or/i,
+    long: /guide|explain|what is|what to|why|how|decision|choos|vs\b|checklist|record|specification|plan|calibrat|standard|asme|rent|buy|cost|compar|case/i, pro: /decision|turnaround|shutdown|audit|procure|specification|plan|rent|buy|case|checklist|why|leak|record|certificate|vendor|tender|calibrat/i,
+    heavy: /procure|tender|vendor|specification|audit|record|commercial|rate contract|whitepaper|template|registration|capex|in-house|certificate|rent|buy|quote|cost|price|budget|insurance|compar|contractor|decision/i, visual: /checklist|mistake|myth|\b\d+\b|steps?|seiz|corrod|fail|safe|before|after|signs/i
+  };
+  const fit = (ch, a, nq) => {
+    const T = a.text, m = k => CUE[k].test(T) ? 1 : 0, phys = METHOD_TK.has(a.tk) ? 1 : 0;
+    if (ch === 'linkedin') return Math.min(1, .72 + .28 * m('pro'));
+    if (ch === 'blog') return Math.min(1, .45 + .25 * m('long') + (nq ? .3 : 0));
+    if (ch === 'video') return Math.min(1, .35 + .35 * m('process') + .25 * phys);
+    return Math.max(.1, Math.min(1, .3 + .35 * m('visual') + .15 * phys * m('process') - .3 * m('heavy')));
+  };
+  const rank = (arr, f) => { const v = arr.map(f), s = [...v].sort((x, y) => x - y); return v.map(x => (x <= 0 ? 0 : (s.filter(y => y < x).length + .5) / s.length)); };
+  const HOOKCAT = { myth: /myth|nobody|holding you back|truth|worst|never|mistake|why/i, list: /\d+ (ways|reasons|things)|things to do/i, versus: /\bvs\.?\b/i, question: /\?|^are you|^do |^what|^how to|^the best way/i };
+  const angleCat = t => (/\bvs\b|\bor\b.*\?|torque or|rent, buy/i.test(t) ? 'versus' : CUE.list.test(t) ? 'list' : /why|leak|fail|mistake|myth|wrong/i.test(t) ? 'myth' : 'question');
+  function hooksFor(K, a) {
+    const cat = angleCat(a.text); let pool = K.hooks.filter(h => HOOKCAT[cat].test(h)); if (pool.length < 3) pool = pool.concat(K.hooks.filter(h => HOOKCAT.question.test(h) || HOOKCAT.myth.test(h)));
+    const label = (LABEL[a.tk] || 'this problem').toLowerCase(), seed = +a.id.slice(1) || 0, out = [];
+    for (let i = 0; i < pool.length && out.length < 2; i++) { const h = pool[(seed + i * 3) % pool.length]; if (!out.includes(h)) out.push(h); }
+    return out.map(h => ({ pattern: h, filled: h.replace(/_{2,}/g, label) }));
+  }
+  const FORMATS = {
+    linkedin: a => CUE.list.test(a.text) ? 'Carousel, 6 to 8 slides: hook, why it happens, how it is managed, what to check, one question for the reader' : CUE.process.test(a.text) ? 'Short clip, 30 to 60 seconds, with a technical hook and the method in the caption' : 'Text post, 120 to 180 words: technical hook, the problem, one library fact, a question for the reader',
+    instagram: a => CUE.list.test(a.text) ? 'Carousel, 5 to 7 slides, one point per slide, plain words' : CUE.process.test(a.text) ? 'Reel, 20 to 40 seconds, shows the job, text on screen' : 'Single graphic: one fact, one number, the Tritorc mark',
+    blog: () => 'Article, 900 to 1,500 words: problem, cause, method, checklist, short FAQ, link to the product page',
+    video: a => CUE.process.test(a.text) || METHOD_TK.has(a.tk) ? '2 to 4 minute demonstration: the problem on site, the method step by step, the result' : '60 to 90 second explainer with diagrams'
+  };
+
