@@ -102,3 +102,121 @@ module.exports = function (ctx) {
     if (lastErr) throw lastErr; return null;
   }
 
+  /* ---------- build the e-mail (the same six parts every week) ---------- */
+  /* ---------- part 2: competitor watch ---------- */
+  async function referrals(W) {
+    const rows = await ctx.ga4Run({ dateRanges: [{ startDate: W.from, endDate: W.to }, { startDate: W.pFrom, endDate: W.pTo }], dimensions: [{ name: 'sessionSource' }], metrics: [{ name: 'sessions' }], dimensionFilter: { filter: { fieldName: 'sessionMedium', stringFilter: { matchType: 'EXACT', value: 'referral' } } }, limit: 100 });
+    const wk = {}, pv = {}; rows.forEach(r => { const d = r.dimensionValues, n = +r.metricValues[0].value; ((d[1] && d[1].value === 'date_range_1') ? pv : wk)[d[0].value] = n; });
+    const noise = /(sendib|brevo|mailchimp|mail\.|email|outlook|gmail|doubleclick|googleads|googlesyndication|zendesk|runo|tritorc\.com|localhost|lnkd\.in|t\.co$)/i, top = Object.entries(wk).filter(([k]) => !noise.test(k)).sort((a, b) => b[1] - a[1]), fresh = top.filter(([k]) => !(k in pv));
+    return { total: top.reduce((s, x) => s + x[1], 0), prevTotal: Object.values(pv).reduce((s, x) => s + x, 0), top: top.slice(0, 6), fresh: fresh.slice(0, 6) };
+  }
+  const bestOf = (cf, name) => cf.topPosts.find(p => p.comp === name);
+  const dshort = s => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s || ''); return m ? (+m[3]) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[2] - 1] + ' ' + m[1] : ''; };
+  const chL = ch => ({ news: 'News', youtube: 'Video', linkedin: 'LinkedIn', instagram: 'Instagram' }[ch] || ch);
+  const clean = t => String(t || '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+  const clip = (t, n) => { t = clean(t); return t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t; };
+  const tidy = t => clean(t).replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s*#?\s*\.\.\.\s*$/, '…').replace(/^"+|"+$/g, '').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/\s*\.\.\.\s*-\s*/g, ' – ').replace(/\s+/g, ' ').trim();
+  /* Google cuts titles and snippets with "...": keep only what is complete (whole sentences) instead of showing a dangling fragment */
+  const sentenceClip = (t, n) => { t = String(t || '').trim(); if (t.length <= n) return t; const cut = t.slice(0, n), i = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? ')); return i > 40 ? cut.slice(0, i + 1) : cut.replace(/\s+\S*$/, '') + '…'; };
+  function postText(raw) {
+    let t = clean(raw).replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu, '').replace(/\s+/g, ' ').trim(), title = '', body = t;
+    t = t.replace(/(?:Instagram\s*-\s*)?(?:Photo|Video|Reel) by [^.]*? on [A-Z][a-z]+ \d{1,2}, \d{4}\.?/g, '').replace(/May be an? (?:image|photo|video)[^.]*\.?/gi, '').replace(/^[^-]{0,70}'s Post\s*-\s*/, '').replace(/^[\s.\-–]+|[\s\-–]+$/g, '').replace(/\s+/g, ' ');
+    t = t.replace(/^(.{12,}?)\s+-\s+\1\.?$/, '$1'); body = t;
+    const m = /^(.*?)\s*\.\.\.\s+-\s+(.*)$/.exec(t); // a title that Google cut with "..." followed by the snippet
+    if (m) { const k = Math.max(m[1].lastIndexOf('. '), m[1].lastIndexOf('! '), m[1].lastIndexOf('? '), /[.!?]$/.test(m[1]) ? m[1].length - 1 : -1); title = k > 5 ? m[1].slice(0, k + 1) : ''; body = m[2]; }
+    const truncated = /(\.\.\.|…)\s*$/.test(body); body = body.replace(/\s*#?\s*(\.\.\.|…)\s*$/, '').replace(/\s+#\w*$/, '');
+    if (truncated) { const i = Math.max(body.lastIndexOf('. '), body.lastIndexOf('! '), body.lastIndexOf('? ')), j = Math.max(body.lastIndexOf('.'), body.lastIndexOf('!'), body.lastIndexOf('?')); const cutAt = i > 30 ? i : (j > 30 && j === body.length - 1 ? j : -1); if (cutAt > 0) body = body.slice(0, cutAt + 1); }
+    const out = sentenceClip((title ? title + ' ' : '') + body.replace(/^"+|"+$/g, ''), 260).replace(/^[\s.\-–…]+/, ''); return out.length < 25 ? '' : out;
+  }
+  const topItem = p => ({ head: p.comp + ' · ' + chL(p.ch) + (p.approx ? '' : ' · ' + dshort(p.date)), text: postText(p.text) + (p.likes ? ' (' + p.likes + ' likes)' : ''), url: p.url || '' });
+  /* table cells are lists of lines: "Label|text" is a bold label with text, "> text" is a smaller grey line under it */
+  function cRows(cf) {
+    return cf.comps.map(c => {
+      const s = c.site, b = bestOf(cf, c.name);
+      const blog = !s ? ['No website set'] : [(s.posts ? s.posts + ' this week' + (s.prev ? ' (was ' + s.prev + ')' : '') : '0 this week')].concat(s.latest ? ['> Latest: ' + clip(s.latest.title, 70) + (s.latest.date ? ' (' + dshort(s.latest.date) + ')' : '')] : (s.posts ? [] : ['> ' + (s.why || 'no blog feed found')]));
+      const pages = !s ? ['-'] : !s.pages ? ['No pages read'].concat(s.why ? ['> ' + s.why] : []) : (s.baseline && !s.newPages && !s.updated ? [s.pages + ' pages tracked', '> Changes show from next week'] : [s.newPages + ' new, ' + s.updated + ' updated', '> ' + s.pages + ' tracked']);
+      const order = ['news', 'youtube', 'linkedin', 'instagram'], chans = Object.keys(c.social).sort((a, z) => (order.indexOf(a) < 0 ? 9 : order.indexOf(a)) - (order.indexOf(z) < 0 ? 9 : order.indexOf(z)));
+      const social = []; chans.forEach(ch => { const v = c.social[ch]; social.push(chL(ch) + '|' + (v.v ? v.v + ' this week' + (v.prev ? ' (was ' + v.prev + ')' : '') : 'none this week')); if (!v.v && v.latest) social.push('> Latest: ' + clip(v.latest.text, 70) + (v.latest.date ? ' (' + dshort(v.latest.date) + ')' : '')); });
+      return [c.name, blog, pages, social.length ? social : [c.hasSocial ? 'Nothing found' : 'Not tracked'], b ? [chL(b.ch) + '|' + sentenceClip(postText(b.text), 100) + (b.likes ? ' (' + b.likes + ' likes)' : '')] : ['-']];
+    });
+  }
+  const flatCell = c => Array.isArray(c) ? c.map(l => l.startsWith('> ') ? '(' + l.slice(2) + ')' : l.replace('|', ': ')).join('; ') : String(c);
+  const cellHtml = c => !Array.isArray(c) ? esc(c) : c.map(l => l.startsWith('> ') ? '<div style="color:#5f6675;font-size:12px;margin:1px 0 4px">' + esc(l.slice(2)) + '</div>' : (l.includes('|') ? '<div style="margin-top:5px"><b>' + esc(l.slice(0, l.indexOf('|'))) + '</b>: ' + esc(l.slice(l.indexOf('|') + 1)) + '</div>' : '<div>' + esc(l) + '</div>')).join('');
+  const regBullets = cf => (cf.regionSerp || []).map(g => g.region + ' (Google search "' + g.query + '"): ' + (g.tritorcPos ? 'Tritorc is #' + g.tritorcPos + ' in the top 10' : 'Tritorc is not in the top 10') + (g.rivals.length ? '; competitors in the top 10: ' + g.rivals.map(x => x.name + ' #' + x.pos).join(', ') : '; no tracked competitor in the top 10') + (g.top3.length ? '. Top results: ' + g.top3.join(', ') : '') + '.');
+  function cLocal(cf, ref, W, F1) {
+    const posts = cf.comps.reduce((s, c) => s + (c.site ? c.site.posts : 0), 0), soc = cf.comps.reduce((s, c) => s + Object.values(c.social).reduce((a, v) => a + v.v, 0), 0), pages = cf.comps.reduce((s, c) => s + (c.site ? c.site.newPages + c.site.updated : 0), 0), off = cf.comps.filter(c => !c.hasSite).map(c => c.name);
+    const o = { top: [], ideas: [] };
+    o.headline = 'We watch ' + cf.comps.length + ' competitors. This week we found ' + posts + ' blog post' + (posts === 1 ? '' : 's') + ', ' + soc + ' social post' + (soc === 1 ? '' : 's') + ' and ' + pages + ' new or updated website page' + (pages === 1 ? '' : 's') + '.' + ' LinkedIn and Instagram are only partly covered (what Google has indexed).' + (off.length ? ' ' + off.join(', ') + ' have no website or social source set yet.' : '');
+    o.top = cf.topPosts.slice(0, 5).map(p => (Object.assign(topItem(p), { note: '' })));
+    if (!o.top.length) o.top = cf.recent.length ? [{ text: 'Nothing new from competitors this week. Most recent items we found:', url: '', note: '' }].concat(cf.recent.slice(0, 4).map(p => (Object.assign(topItem(p), { note: '' })))) : [{ text: 'No competitor posts or news were found yet. The first scan sets the baseline.', url: '', note: '' }];
+    o.keywords = [];
+    if (cf.hashtags.length) o.keywords.push('Hashtags used: ' + cf.hashtags.slice(0, 8).map(h => h[0] + ' (' + h[1] + ')').join(', ') + '.');
+    if (cf.words.length) o.keywords.push('Most used words: ' + cf.words.slice(0, 8).join(', ') + '.');
+    if (!o.keywords.length) { if (cf.recentWords.length) o.keywords.push('Nothing new this week. Words in their latest items: ' + cf.recentWords.slice(0, 8).join(', ') + '.'); if (cf.recentTags.length) o.keywords.push('Hashtags in their latest items: ' + cf.recentTags.map(h => h[0]).join(', ') + '.'); if (!o.keywords.length) o.keywords.push('No competitor text found yet to read keywords from.'); }
+    o.regions = regBullets(cf).concat(cf.regionHits.length ? cf.regionHits.slice(0, 3) : []); if (!o.regions.length) o.regions = cf.regionHits.length ? cf.regionHits.slice(0, 5) : (cf.recentRegion.length ? ['Nothing new this week. Latest regional items found:'].concat(cf.recentRegion.slice(0, 3).map(p => p.comp + ', ' + dshort(p.date) + ' (' + p.ch + '): ' + p.text)) : ['Nothing new this week, and no earlier item we hold names the GCC, India or Africa.']);
+    o.backlinks = [];
+    if (ref) { o.backlinks.push('Referral traffic to tritorc.com from other sites: ' + ref.total + ' sessions this week' + (ref.prevTotal ? ' (' + ref.prevTotal + ' last week)' : '') + '.'); if (ref.fresh.length) o.backlinks.push('New referring sites this week: ' + ref.fresh.map(x => x[0] + ' (' + x[1] + ')').join(', ') + '.'); else if (ref.top.length) o.backlinks.push('Top referring sites: ' + ref.top.slice(0, 4).map(x => x[0] + ' (' + x[1] + ')').join(', ') + '.'); }
+    if (cf.mentions && cf.mentions.week) o.backlinks.push('Tritorc was mentioned on ' + cf.mentions.week + ' page' + (cf.mentions.week > 1 ? 's' : '') + ' found this week: ' + cf.mentions.items.slice(0, 3).map(m => (m.source || 'unknown site') + ' (' + String(m.title).slice(0, 60) + ')').join('; ') + '. These are mentions found through news search, not a full backlink count.'); else if (cf.mentions) o.backlinks.push('No new web mentions of Tritorc this week.' + (cf.latestMentions && cf.latestMentions.length ? ' Latest we know: ' + cf.latestMentions.slice(0, 2).map(m => (m.source || 'unknown site') + ' (' + dshort(m.date) + ')').join('; ') + '.' : ''));
+    if (cf.backlinks.configured) o.backlinks.push(cf.backlinks.freshCount ? cf.backlinks.freshCount + ' new backlink' + (cf.backlinks.freshCount > 1 ? 's' : '') + ' found this week: ' + cf.backlinks.fresh.slice(0, 4).map(b => b.from.replace(/^https?:\/\//, '').slice(0, 50)).join(', ') + '.' : 'No new backlinks found this week (' + cf.backlinks.total + ' known).');
+    else o.backlinks.push('A full backlink list needs an Octoparse backlink task. The referral traffic above is a partial view: it only counts links people actually clicked.');
+    const w = cf.words[0], p = cf.topPosts[0];
+    if (p) o.ideas.push({ title: 'Answer ' + p.comp + "'s post", body: 'They posted "' + String(p.text).slice(0, 100) + '". Make our own version with a real Tritorc site photo and a number.' });
+    if (w) o.ideas.push({ title: 'Own the word "' + w + '"', body: 'Competitors keep using it. Publish one short explainer or reel on it from our side.' });
+    o.ideas.push({ title: 'Where we are', body: 'A map post of our GCC, India and Africa service bases and partners, ending with a question to buyers.' });
+    if (!p && F1) (F1.ideas || []).slice(0, 2).forEach(i => o.ideas.unshift({ title: i.topic, body: i.evidence || 'Suggested from our own search and customer data.' }));
+    o.ideas = o.ideas.slice(0, 3);
+    return o;
+  }
+  async function aiJson(prompt) { // Groq first, then Claude
+    let lastErr = null;
+    if (C.groqKey) for (const m of [...new Set([C.groqModel, 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'].filter(Boolean))]) { try { return { txt: await groqCall(m, prompt), by: 'Groq (' + m + ')' }; } catch (e) { lastErr = e; } }
+    const key = ctx.sec('claude', 'key');
+    if (key) { try { const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model: ctx.val('claude', 'model') || 'claude-sonnet-5-5', max_tokens: 1800, messages: [{ role: 'user', content: prompt }] }) }); const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'Claude answered ' + r.status); return { txt: (j.content || []).map(c => c.text || '').join(''), by: 'Claude' }; } catch (e) { lastErr = e; } }
+    if (lastErr) throw lastErr; return null;
+  }
+  async function competitorPart(W, F1) {
+    const cf = await ctx.cw.facts(W); cf.topPosts = cf.topPosts.filter(p => postText(p.text)); cf.recent = cf.recent.filter(p => postText(p.text)); let ref = null, refErr = '';
+    try { ref = await referrals(W); } catch (e) { refErr = 'GA4 referral traffic (' + String(e.message).slice(0, 80) + ')'; }
+    const local = cLocal(cf, ref, W, F1); let T2 = local, by = 'local', err = '';
+    const prompt = 'You write PART 2 (competitor watch) of the Monday marketing digest for Tritorc, an Indian maker of hydraulic torque wrenches and bolting tools. Use ONLY the facts in the JSON. Never invent posts, numbers, names or events; the news items are articles that mention a competitor, not posts by them; if a source is not connected or empty, say so plainly. Plain, direct, short sentences. If competitors show little or no activity, say that in one sentence and base the ideas on ourContext instead of inventing competitor moves; never suggest a post about missing data. When nothing happened this week, say so in one sentence, then still fill top, keywords, regions and backlinks from the recent items, each with its date and clearly marked as older than this week; never leave a section empty. Return ONLY JSON with keys: headline (2 to 3 sentences on what competitors did this week and what it means for us), top (array of up to 5 objects {id, note}: id is the id of one post in topPosts, note is ONE sentence on why it is worth studying; do not repeat the post text, do not mention dates, and never invent an id), keywords (array of 2 to 4 short bullets on hashtags and words), regions (array of 2 to 4 short bullets on competitor moves in GCC, India and Africa; say plainly if none), backlinks (array of 2 to 4 short bullets using referrals and backlinks; do not call referral traffic a full backlink count), ideas (array of exactly 3 objects {title, body} for Tritorc content that answers what competitors did).\n\nFACTS:\n' + JSON.stringify({ week: W, competitors: cRows(cf), topPosts: cf.topPosts.map((p, i) => Object.assign({}, p, { id: i + 1, url: undefined, score: undefined })), hashtags: cf.hashtags, words: cf.words, regionHits: cf.regionHits, backlinks: cf.backlinks, mentions: cf.mentions, latestMentions: cf.latestMentions, recentItemsOlderThanThisWeek: cf.recent, recentWords: cf.recentWords, recentTags: cf.recentTags, recentRegionItems: cf.recentRegion, regionSearchRanks: cf.regionSerp, referrals: ref, socialConnected: cf.octoparse, scanErrors: cf.errors, ourContext: { topSearchQueries: ((F1 && F1.qs) || []).slice(0, 5).map(q => q.q), suggestedIdeas: ((F1 && F1.ideas) || []).map(i => i.topic), topCustomerTopics: ((F1 && F1.topics) || []).map(t => t.topic) } });
+    try { const a = await aiJson(prompt); if (a) { const o = JSON.parse(a.txt.slice(a.txt.indexOf('{'), a.txt.lastIndexOf('}') + 1)), L = x => Array.isArray(x) && x.length ? x.map(String) : null, mapTop = arr => { const out = [], seenId = new Set(); for (const t of (Array.isArray(arr) ? arr : [])) { const id = +(t && t.id), p = cf.topPosts[id - 1]; if (!p || seenId.has(id)) continue; seenId.add(id); out.push(Object.assign(topItem(p), { note: String((t && t.note) || '').slice(0, 220) })); } return out.length ? out : null; }; T2 = { headline: o.headline || local.headline, top: mapTop(o.top) || local.top, keywords: L(o.keywords) || local.keywords, regions: L(o.regions) || local.regions, backlinks: L(o.backlinks) || local.backlinks, ideas: Array.isArray(o.ideas) && o.ideas.length ? o.ideas.slice(0, 3).map(i => ({ title: String(i.title || ''), body: String(i.body || '') })) : local.ideas }; by = a.by; if (!cf.topPosts.length) T2.top = local.top; if (!cf.hashtags.length && !cf.words.length) T2.keywords = local.keywords; if (!cf.regionHits.length) T2.regions = local.regions; else if (regBullets(cf).length) T2.regions = regBullets(cf).concat(T2.regions); if (!cf.topPosts.length) T2.ideas = T2.ideas.filter(i => !/men.?s day/i.test(i.title + i.body)); } } catch (e) { err = 'Competitor part wording by the engine (' + String(e.message).slice(0, 80) + ')'; }
+    return { cf, ref, T2, by, err, miss: [refErr].filter(Boolean).concat(cf.errors.slice(0, 4)) };
+  }
+  async function build() {
+    const F = await facts(), local = localText(F); let T = local, mode = 'local', why = (C.groqKey || ctx.sec('claude', 'key')) ? '' : 'No Groq or Claude key is set, so the text was written locally.';
+    try { const a = await aiText(F, local); if (a) { T = a; mode = a.by; } } catch (e) { why = 'The AI could not be used (' + String(e.message).slice(0, 100) + '), so the text was written locally.'; }
+    let P2 = null; try { P2 = await competitorPart(weekRange(), F); } catch (e) { why += ' Competitor part failed: ' + String(e.message).slice(0, 100) + '.'; } if (P2 && P2.err) why = (why ? why + ' ' : '') + P2.err;
+    const toList = x => (Array.isArray(x) ? x : String(x || '').split(/(?<=[.!?])\s+/)).map(s => String(s).trim()).filter(Boolean); T = Object.assign({}, T, { keywords: toList(T.keywords), regions: toList(T.regions) });
+    const W = F.week, subject = 'Tritorc weekly digest and competitor watch: ' + nice(W.from) + ' to ' + nice(W.to), R = rows(F);
+    const intro = 'Here is the Tritorc marketing digest for ' + nice(W.from, 1) + ' to ' + nice(W.to, 1) + ' ' + W.to.slice(0, 4) + ' (Search Console, GA4, Google Ads, ERP Next, Zendesk, Runo and our published content). It has two parts: Part 1 is our own week, Part 2 is competitor watch.';
+    const H = (n, t) => '<h3 style="margin:26px 0 8px;font-size:16px;color:#14161f">' + n + '. ' + esc(t) + '</h3>';
+    const P = s => '<p style="margin:0 0 10px;line-height:1.55">' + esc(s) + '</p>', UL = a => '<ul style="margin:0;padding-left:20px;line-height:1.55">' + a.map(s => '<li style="margin-bottom:6px">' + esc(s) + '</li>').join('') + '</ul>';
+    const th = 'style="text-align:left;padding:8px 10px;background:#f1f3f8;border-bottom:1px solid #dfe3ec;font-size:13px"', td = 'style="padding:8px 10px;border-bottom:1px solid #eceff5;font-size:13px;vertical-align:top"';
+    const PART = t => '<h2 style="margin:34px 0 0;padding:10px 14px;background:#14161f;color:#fff;font-size:17px;border-radius:8px">' + esc(t) + '</h2>';
+    const part2Html = P2 => {
+      const T2 = Object.assign({}, P2.T2, { keywords: toList(P2.T2.keywords), regions: toList(P2.T2.regions), backlinks: toList(P2.T2.backlinks) }), cf = P2.cf, CR = cRows(cf), off = cf.comps.filter(c => !c.hasSite).map(c => c.name);
+      let x = PART('Part 2: Competitor watch') + H(1, 'Headline') + P(T2.headline);
+      x += H(2, 'Activity this week') + '<table style="border-collapse:collapse;width:100%"><tr><th ' + th + '>Competitor</th><th ' + th + '>Blog posts</th><th ' + th + '>Website pages</th><th ' + th + '>News, video and social</th><th ' + th + '>Best post</th></tr>' + CR.map(r => '<tr>' + r.map((c, i) => '<td ' + (i === 0 ? td.replace('font-size:13px', 'font-size:13px;font-weight:700') : td) + '>' + cellHtml(c) + '</td>').join('') + '</tr>').join('') + '</table>';
+      x += H(3, 'Top posts worth studying') + '<ol style="margin:0;padding-left:20px;line-height:1.55">' + T2.top.map(s => { const u = s.url; return '<li style="margin-bottom:12px">' + (s.head ? '<div style="font-weight:700">' + esc(s.head) + '</div>' : '') + '<div>' + esc(s.text) + '</div>' + (s.note ? '<div style="color:#5f6675;margin-top:3px">' + esc(s.note) + '</div>' : '') + '</li>'; }).join('') + '</ol>';
+      x += H(4, 'Keywords and hashtags') + UL(T2.keywords) + H(5, 'In our regions (GCC, India, Africa)') + UL(T2.regions) + H(6, 'Backlink activity') + UL(T2.backlinks);
+      x += H(7, 'Three content ideas in response') + '<ol style="margin:0;padding-left:20px;line-height:1.55">' + T2.ideas.map(i => '<li style="margin-bottom:6px"><b>' + esc(i.title) + '</b><br>' + esc(i.body) + '</li>').join('') + '</ol>';
+      return x;
+    };
+    const part2Text = P2 => {
+      const T2 = P2.T2, k = toList(T2.keywords), g = toList(T2.regions), b = toList(T2.backlinks);
+      return ['', '', 'PART 2: COMPETITOR WATCH', '', '1. Headline', T2.headline, '', '2. Activity this week', ...cRows(P2.cf).map(r => '- ' + r[0] + ' | blog: ' + flatCell(r[1]) + ' | pages: ' + flatCell(r[2]) + ' | news, video, social: ' + flatCell(r[3]) + ' | best post: ' + flatCell(r[4])), '', '3. Top posts worth studying', ...T2.top.map((s, i) => (i + 1) + '. ' + (s.head ? s.head + ': ' : '') + s.text + (s.note ? ' (' + s.note + ')' : '')), '', '4. Keywords and hashtags', ...k.map(s => '- ' + s), '', '5. In our regions (GCC, India, Africa)', ...g.map(s => '- ' + s), '', '6. Backlink activity', ...b.map(s => '- ' + s), '', '7. Three content ideas in response', ...T2.ideas.map((i, n) => (n + 1) + '. ' + i.title + ' - ' + i.body)];
+    };
+    const NOTES = F.notes.concat(P2 ? P2.miss : []);
+    let h = '<div style="font:15px/1.5 Arial,Helvetica,sans-serif;color:#14161f;max-width:720px;margin:0 auto;padding:16px">' + P(C.greeting || 'Hi team,') + P(intro);
+    h += PART('Part 1: Our week') + H(1, 'Headline') + P(T.headline);
+    h += H(2, 'Activity this week') + '<table style="border-collapse:collapse;width:100%"><tr><th ' + th + '>Measure</th><th ' + th + '>This week</th><th ' + th + '>Previous week</th><th ' + th + '>Change</th><th ' + th + '>Note</th></tr>' + R.map(r => '<tr>' + r.map((c, i) => '<td ' + (i === 1 ? td.replace('font-size:13px', 'font-size:13px;font-weight:700') : td) + '>' + esc(c) + '</td>').join('') + '</tr>').join('') + '</table>' + '<p style="margin:8px 0 0;font-size:12px;color:#5f6675">Weeks run Monday to Sunday. Search Console data can lag by two to three days, so the latest days of the week may still rise.</p>';
+    h += H(3, 'Top items worth studying') + '<ol style="margin:0;padding-left:20px;line-height:1.55">' + T.top.map(s => '<li style="margin-bottom:6px">' + esc(s) + '</li>').join('') + '</ol>';
+    h += H(4, 'Keywords and topics') + UL(T.keywords);
+    h += H(5, 'In our regions (GCC, India, Africa)') + UL(T.regions);
+    h += H(6, 'Three content ideas for next week') + '<ol style="margin:0;padding-left:20px;line-height:1.55">' + T.ideas.map(i => '<li style="margin-bottom:6px"><b>' + esc(i.title) + '</b><br>' + esc(i.body) + '</li>').join('') + '</ol>';
+    if (P2) h += part2Html(P2);
+    h += '<p style="margin:22px 0 0;font-size:12px;color:#5f6675">Sent automatically by the Tritorc Content Engine every Monday at 08:00 IST.</p></div>';
+    const text = [C.greeting || 'Hi team,', '', intro, '', 'PART 1: OUR WEEK', '', '1. Headline', T.headline, '', '2. Activity this week', ...R.map(r => '- ' + r[0] + ': ' + r[1] + (r[2] !== '-' ? ' (previous ' + r[2] + ', ' + r[3] + ')' : '') + (r[4] ? ' - ' + r[4] : '')), '', '3. Top items worth studying', ...T.top.map((s, i) => (i + 1) + '. ' + s), '', '4. Keywords and topics', ...T.keywords.map(s => '- ' + s), '', '5. In our regions (GCC, India, Africa)', ...T.regions.map(s => '- ' + s), '', '6. Three content ideas for next week', ...T.ideas.map((i, k) => (k + 1) + '. ' + i.title + ' - ' + i.body), ...(P2 ? part2Text(P2) : [])].join('\n');
+    return { subject, html: h, text, mode, note: why, missing: NOTES, week: W };
+  }
+
