@@ -1,0 +1,19 @@
+# Secrets and local data: never commit these
+.env
+.env.*
+!.env.example
+data/
+*.pem
+*.key
+*.p12
+google-service-account*.json
+secrets*.json
+library-config.json
+compwatch-config.json
+ADMIN-TEMP-PASSWORD.txt
+
+# Dependencies, logs, OS files
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
