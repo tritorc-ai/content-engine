@@ -162,3 +162,98 @@ module.exports = function (ctx) {
     video: a => CUE.process.test(a.text) || METHOD_TK.has(a.tk) ? '2 to 4 minute demonstration: the problem on site, the method step by step, the result' : '60 to 90 second explainer with diagrams'
   };
 
+  /* best two facts for an angle: structured ones first, a library passage only when nothing structured fits */
+  function factsFor(k, a, N) {
+    N = N || 2;
+    const sc = k.facts.map(f => ({ f, s: overlap(a.tset, f.ts) + (f.tk && f.tk === a.tk ? 1 : 0) })).filter(x => x.s >= 3 || (x.s >= 2 && x.f.tk === a.tk)).sort((x, y) => y.s - x.s), out = [], seen = new Set();
+    for (const x of sc) { if (seen.has(x.f.src)) continue; seen.add(x.f.src); out.push({ docId: ok(x.f.id), doc: x.f.src, folder: '', snippet: x.f.text.length > 360 ? x.f.text.slice(0, 357).replace(/\s+\S*$/, '') + ' …' : x.f.text, score: x.s }); if (out.length >= N) return out; }
+    const qt = [...a.tset].concat(toks(LABEL[a.tk] || ''));
+    for (const r of search(k.ours, qt, { n: N + 2, filter: d => !/\.xlsx$/i.test(d.name) })) { if (out.length >= N) break; out.push(hit(r)); }
+    return out;
+  }
+  async function plan() {
+    const DB = getDB(), k = await knowledge(), E = evidence(DB), all = k.angles;
+    const raw = all.map(a => {
+      const rq = relevantQueries(E, a.tset, a.tk), search = rq.reduce((s, q) => s + q.impr, 0), voc = E.voc[a.tk] || 0, comp = E.comp[a.tk] || 0, cons = new Set(a.from.map(f => f.name)).size;
+      return { a, rq, search, voc, comp, cons };
+    });
+    const rs = rank(raw, r => r.search), rv = rank(raw, r => r.voc), rc = rank(raw, r => r.comp);
+    const rows = raw.map((r, i) => {
+      const a = r.a, qt = [...a.tset], f = factsFor(k, a), sup = Math.min(1, f.length / 2), cons = Math.min(1, (r.cons - 1) / 3), cov = covered(E, a.tset);
+      const recentTk = E.pub[a.tk] || 0, pen = cov ? .45 : Math.min(.3, recentTk * .03);
+      const base = 100 * (.3 * rs[i] + .2 * rv[i] + .12 * rc[i] + .2 * cons + .18 * sup) * (1 - pen);
+      return { a, r, f, cov, base, sup, cons: r.cons };
+    });
+    const card = (ch, x) => {
+      const a = x.a, nq = x.r.rq.length, why = [];
+      if (x.r.search) why.push(`${x.r.search} search impressions in 28 days on matching queries`); if (x.r.voc) why.push(`${x.r.voc} customer mentions on ${LABEL[a.tk] || a.tk}`); if (x.r.comp) why.push(`${x.r.comp} competitor items on ${LABEL[a.tk] || a.tk}`);
+      why.push(`Raised in ${x.cons} library document${x.cons === 1 ? '' : 's'}`);
+      const seenS = new Set(), sources = []; a.from.forEach(f => { if (seenS.has(f.id)) return; seenS.add(f.id); sources.push({ name: f.name + (f.type === 'segment' ? ' customer segment' : ' industry playbook'), docId: ok(f.id) }); });
+      why.push(x.cov ? `Similar piece already published: "${x.cov.title}"` : 'No similar piece published yet');
+      return { id: a.id, angle: a.text, channel: ch, score: Math.round(x.base * fit(ch, a, nq)), tk: a.tk, tkLabel: LABEL[a.tk] || '', format: FORMATS[ch](a), why, audience: a.from.filter(f => f.type === 'segment').map(f => f.name), industries: a.from.filter(f => f.type === 'industry').map(f => f.name), covered: x.cov, sources, facts: x.f, queries: ch === 'blog' ? x.r.rq.slice(0, 4).map(q => ({ q: q.q, impr: q.impr, pos: q.pos })) : [], hooks: ch === 'linkedin' ? hooksFor(k, a) : [] };
+    };
+    /* top ten per channel, without near-identical topics and at most three on one product */
+    const pick = list => { const out = [], per = {}; for (const c of list) { const ts = new Set(toks(c.angle)); if (out.some(o => jac(ts, new Set(toks(o.angle))) >= .35) || (per[c.tk] || 0) >= 3) continue; out.push(c); per[c.tk] = (per[c.tk] || 0) + 1; if (out.length >= 10) break; } return out; };
+    const channels = {}; for (const ch of ['linkedin', 'instagram', 'blog', 'video']) channels[ch] = pick(rows.map(x => card(ch, x)).sort((a, b) => b.score - a.score));
+    const PQ = { linkedin: 'linkedin post hook profile social selling engagement', instagram: 'instagram reel carousel visual social media', blog: 'blog article seo keyword headline content marketing', video: 'youtube video script thumbnail watch time' };
+    /* reading material for a channel: only documents that actually talk about it (the channel word appears at least five times) */
+    const playbooks = {}; for (const [ch, q] of Object.entries(PQ)) playbooks[ch] = search(k.craft, q, { n: 3, filter: d => (k.kw[d._id] || {})[ch] >= 5 }).filter(r => r.hit >= 2).map(r => ({ ...hit(r), mentions: k.kw[r.c.doc._id][ch] }));
+    /* problems: customer side and Tritorc side, each with the angles that answer them */
+    const answer = (text, n = 2) => { const ts = new Set(toks(text)); return all.map(a => ({ a, o: overlap(ts, a.tset) })).filter(x => x.o >= 2).sort((x, y) => y.o - x.o).slice(0, n).map(x => ({ id: x.a.id, angle: x.a.text, score: Math.round((rows.find(r => r.a === x.a) || {}).base || 0) })); };
+    const problems = { segments: k.segments.map(s => ({ id: s.id, docId: ok(s.id), name: s.name, vocab: s.vocab, customer: s.customer.map(c => ({ ...c, tk: (tksOf(c.text)[0] || ''), answers: answer(c.text) })), doubts: s.doubts.map(d => ({ ...d, answers: answer(d.q) })), hurdles: s.hurdles, angles: s.angles })), industries: k.industries.map(i => ({ id: i.id, docId: ok(i.id), name: i.name, challenges: i.challenges, questions: i.questions })) };
+    /* applications */
+    const applications = k.apps.map(ap => {
+      const tkSet = new Set(ap.tks), mine = rows.filter(x => x.a.tks.some(t => tkSet.has(t))).sort((a, b) => b.base - a.base).slice(0, 5);
+      const probs = []; k.segments.forEach(s => s.customer.forEach(c => { if (c.kind !== 'Hope' && c.kind !== 'Need' && tksOf(c.text).some(t => tkSet.has(t))) probs.push({ segment: s.name, kind: c.kind, text: c.text }); })); k.industries.forEach(i => i.challenges.forEach(c => { if (tksOf(c.title + ' ' + c.method).some(t => tkSet.has(t))) probs.push({ segment: i.name, kind: 'Industry challenge', text: c.title + ': ' + c.method }); }));
+      const impr = E.qs.filter(q => tkSet.has(q.tk)).reduce((s, q) => s + q.impr, 0);
+      return { ...ap, docId: ok(ap.id), labels: ap.tks.map(t => LABEL[t]), demand: { impressions: impr, customers: ap.tks.reduce((s, t) => s + (E.voc[t] || 0), 0), competitors: ap.tks.reduce((s, t) => s + (E.comp[t] || 0), 0), published: ap.tks.reduce((s, t) => s + (E.pub[t] || 0), 0) }, angles: mine.map(x => ({ id: x.a.id, angle: x.a.text, score: Math.round(x.base) })), problems: probs.slice(0, 8), problemCount: probs.length };
+    });
+    /* trend charts: current snapshot, with the previous period wherever the source gives one */
+    const tkRows = Object.keys(LABEL).map(t => { const qq = E.qs.filter(q => q.tk === t), vv = (DB.voc || []).filter(v => v.tk === t); return { tk: t, label: LABEL[t], impressions: qq.reduce((s, q) => s + q.impr, 0), clicks: qq.reduce((s, q) => s + q.clicks, 0), queries: qq.length, customers: E.voc[t] || 0, vocChange: vv.length ? Math.round(vv.reduce((s, v) => s + (v.chg || 0), 0) / vv.length) : 0, competitors: E.comp[t] || 0, published: E.pub[t] || 0, angles: all.filter(a => a.tk === t).length }; });
+    const pages = (DB.pages || []).filter(p => p.prev).map(p => ({ url: p.url, clicks: p.clicks, prev: p.prev, change: Math.round((p.clicks - p.prev) / p.prev * 100) })).sort((a, b) => Math.abs(b.change) * Math.log(1 + b.prev) - Math.abs(a.change) * Math.log(1 + a.prev)).slice(0, 10);
+    const rising = [...E.qs].filter(q => q.impr >= 20).sort((a, b) => b.impr - a.impr).slice(0, 10).map(q => ({ q: q.q, impr: q.impr, clicks: q.clicks, pos: q.pos }));
+    /* check every suggested idea against the library */
+    const ideas = {}; (DB.ideas || []).filter(i => i.status === 'suggested').forEach(i => {
+      const topic = String(i.topic || '').replace(/^Content for "|"$/g, ''), brand = /tritorc/i.test(topic), qt = toks(topic).concat(toks(i.product || ''));
+      const f = brand ? [] : search(k.ours, qt, { n: 3 }); const best = f[0];
+      const isTopic = /^Content for\b/i.test(i.topic) || ['voc', 'library', 'catalog'].includes(i.source) && !/^(Win-back|Follow-up email|Add a clear|Rework the)/i.test(i.topic);
+      ideas[i.id] = { level: !isTopic ? 'na' : brand ? 'brand' : !f.length ? 'none' : (f.length >= 2 && best.hit >= Math.min(2, [...new Set(qt)].length)) ? 'strong' : 'some', docs: isTopic ? f.map(hit) : [] };
+    });
+    return { builtAt: k.builtAt, corpus: { ours: k.nOurs, reading: k.nCraft, angles: all.length, segments: k.segments.length, industries: k.industries.length, applications: k.apps.length, hooks: k.hooks.length }, channels, playbooks, problems, applications, trends: { topics: tkRows, pages, queries: rising }, ideas };
+  }
+  /* ---------- drafting: Groq when it works, a local template when it does not ---------- */
+  const MEDIA = require('./media.js')({ LIB });
+  const GROQ = 'https://api.groq.com/openai/v1', hideKey = s => String(s || '').replace(/gsk_[A-Za-z0-9]+/g, '***');
+  let MODEL = '', modelAt = 0, PC = null, PCAt = 0, stamps = [];
+  async function planCached() { if (PC && Date.now() - PCAt < 120000) return PC; PC = await plan(); PCAt = Date.now(); return PC; }
+  async function groqModel(key) {
+    if (process.env.GROQ_MODEL) return process.env.GROQ_MODEL;
+    if (MODEL && Date.now() - modelAt < 6 * 3600e3) return MODEL;
+    const r = await fetch(GROQ + '/models', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw new Error('Groq answered ' + r.status + ' when listing models');
+    const ids = ((await r.json()).data || []).map(m => m.id), pref = ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'];
+    MODEL = pref.find(x => ids.includes(x)) || ids.find(i => /llama|gpt-oss|qwen|kimi/i.test(i) && !/whisper|guard|tts|vision|orpheus|safeguard/i.test(i)) || '';
+    if (!MODEL) throw new Error('No chat model is available on this Groq key'); modelAt = Date.now(); return MODEL;
+  }
+  /* what each channel's draft is made of: the model fills these keys, the server turns them into labelled parts */
+  const SHAPE = {
+    linkedin: { say: 'a LinkedIn post', keys: '"hook": one plain line, at most 18 words, that names the problem; "problem": 1 or 2 sentences; "cause": 1 or 2 sentences on why it happens; "steps": a list of 3 or 4 short action items (each under 18 words) on what works; "takeaway": one sentence; "question": one question for the reader; "slides": 6 objects {"title": at most 8 words, "body": at most 30 words}' },
+    instagram: { say: 'an Instagram post', keys: '"hook": one punchy line of at most 12 words; "points": a list of exactly 3 short lines (each under 16 words); "cta": one short line; "slides": 6 objects {"title": at most 8 words, "body": at most 30 words}' },
+    blog: { say: 'a long-form blog article of about 1,100 to 1,400 words', keys: '"title": at most 12 words; "meta": a search description of at most 150 characters; "intro": 100 to 140 words in two short paragraphs separated by a blank line; "sections": 6 objects {"heading": at most 8 words, "body": 140 to 190 words in 2 or 3 paragraphs separated by a blank line}; "checklist": 5 to 7 items a reader can use on site (each under 20 words); "faq": 4 objects {"q": a question, "a": an answer of 2 or 3 sentences}; "conclusion": 50 to 80 words that ends by inviting the reader to talk to the Tritorc team; "slides": []' },
+    video: { say: 'a video script of 60 to 120 seconds', keys: '"title": at most 10 words; "scenes": 5 to 7 objects {"time": like "0-5 s", "spoken": the voice-over line, "onscreen": at most 8 words of on-screen text, "show": what the camera shows}; "slides": []' }
+  };
+  function promptFor(card, k, ch) {
+    const app = k.apps.find(a => a.tks.includes(card.tk)), segs = k.segments.filter(s => card.audience.includes(s.name)), vocab = [...new Set(segs.flatMap(s => s.vocab))].slice(0, 14);
+    const sys = 'You write content for Tritorc, an industrial company in controlled bolting, on-site machining, tube tools and hot tapping. Write plain, precise English for maintenance, reliability, turnaround and procurement people. Use ONLY the facts supplied. Do not invent numbers, customers, certifications, standards, results or guarantees. Do not mention competitors. No emojis, no exclamation marks, no words like best or leading. Never say that a permit, isolation, test or check is unnecessary, and never say a method is safe, risk-free or removes a hazard, unless a fact says exactly that; keep every caveat the facts contain. Every sentence must be supported by a supplied fact: do not add consequences, causes, benefits or industries that are not in the facts. Keep each field short and separate, never merge fields into one paragraph. Answer with one JSON object and nothing else.';
+    const sysBlog = 'You write long-form articles for Tritorc, an industrial company in controlled bolting, on-site machining, tube tools and hot tapping. Write plain, precise English for maintenance, reliability, turnaround and procurement people, the way an experienced field engineer would explain it to a colleague. An article is meant to be long and useful: build depth by explaining the supplied facts in full. Define each term the first time it appears, walk through the reasoning and the method step by step in the order the work is done, say what to check and why it matters, and connect one section to the next. You may explain in general terms why something matters and define the words a reader may not know, but you must not add any number, standard, customer, certification, result, benefit, guarantee or industry that is not in the facts, and you must not state any specific procedure, tool, instrument, cutter, setting, tolerance, measurement, pass count, test, acceptance limit or sequence unless a fact states it. Never say that something is required, must be done, is always done or is sufficient unless a fact says so; use words like often, can, may and depends on. When the facts are thin, write a shorter article instead of adding detail: depth must come from explaining the supplied facts and from what the reader should confirm with the Tritorc team, never from new instructions. Do not mention competitors. No emojis, no exclamation marks, no words like best or leading. Never say that a permit, isolation, test or check is unnecessary, and never say a method is safe, risk-free or removes a hazard, unless a fact says exactly that; keep every caveat the facts contain. Some of the facts may be only loosely related to the topic: leave out any fact that does not belong in an article on exactly this topic. Do not give examples of equipment, components, plants, industries, qualifications, certificates or situations unless a fact names them. Do not describe how a hazard is controlled or how safe a job is. Do not pad or repeat yourself: every paragraph must add something new. Separate paragraphs inside a field with a blank line. Answer with one JSON object and nothing else.';
+    const user = [`Write ${SHAPE[ch].say} as a JSON object with these keys: ${SHAPE[ch].keys}; plus "image_prompt": one sentence describing a realistic photo for this topic, with no text in the image; "hashtags": up to 5 hashtags.`,
+      `Topic: ${card.angle}`, `Product area: ${card.tkLabel || 'general'}`, `Audience: ${card.audience.concat(card.industries).join(', ') || 'maintenance and reliability teams'}`,
+      'Facts you may use (from Tritorc documents):', ...card.facts.map((f, i) => `${i + 1}. ${f.snippet}`),
+      card.hooks.length && (ch === 'linkedin' || ch === 'instagram') ? 'Opening patterns (use one only if it reads naturally, otherwise write your own opener): ' + card.hooks.map(h => h.filled).join(' | ') : '', vocab.length ? 'Words this audience uses: ' + vocab.join(', ') : '',
+      app && app.guard ? 'Do not claim or imply (from the Tritorc application document): ' + app.guard : '', card.queries.length ? 'Searches people make: ' + card.queries.map(q => q.q).join(', ') : ''].filter(Boolean).join('\n');
+    return [{ role: 'system', content: ch === 'blog' ? sysBlog : sys }, { role: 'user', content: user }];
+  }
+  const parseJson = t => { try { return JSON.parse(t); } catch { } const m = String(t).match(/\{[\s\S]*\}/); if (m) try { return JSON.parse(m[0]); } catch { } return null; };
+  const TX = (v, n) => String(v == null ? '' : v).replace(/[‐-―]/g, '-').replace(/[ \t]+\n/g, '\n').trim().slice(0, n);
+  const LST = (v, n, m) => (Array.isArray(v) ? v : []).map(x => TX(typeof x === 'string' ? x : x && (x.text || x.step || x.point), m)).filter(Boolean).slice(0, n);
+  const BUL = a => a.map(x => '• ' + x.replace(/^[•\-\*]\s*/, '')).join('\n');
