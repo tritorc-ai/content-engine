@@ -327,3 +327,64 @@ async function metaSummary(days) {
   return out;
 }
 
+/* ---------- Zendesk (read only) ---------- */
+async function zdRefresh() {
+  const rt = sec('zendesk', 'refreshToken'); if (!rt) throw new Error('Zendesk session expired. Open /oauth/zendesk/start to sign in again');
+  const r = await fetch('https://' + ZD_SUB + '.zendesk.com/oauth/tokens', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: rt, client_id: ZD_ID, client_secret: ZD_SECRET, scope: 'tickets:read' }) });
+  const j = await r.json(); if (!r.ok) throw new Error('Zendesk refresh failed: ' + (j.error_description || j.error || r.status));
+  const S = SEC.zendesk.secrets; S.token = j.access_token; if (j.refresh_token) S.refreshToken = j.refresh_token; saveSec();
+}
+async function zdGet(p, retry) {
+  const t = sec('zendesk', 'token'); if (!t) throw new Error('Zendesk is not signed in. Open /oauth/zendesk/start');
+  const r = await fetch('https://' + ZD_SUB + '.zendesk.com' + p, { headers: { Authorization: 'Bearer ' + t } });
+  if (r.status === 401 && !retry) { await zdRefresh(); return zdGet(p, true); }
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error('Zendesk answered ' + r.status + ' ' + (j.error || ''));
+  return j;
+}
+async function zdSummary() {
+  const c = await zdGet('/api/v2/tickets/count.json');
+  const t = await zdGet('/api/v2/tickets.json?per_page=100&sort_by=created_at&sort_order=desc');
+  const tags = {}; for (const x of t.tickets || []) for (const g of x.tags || []) tags[g] = (tags[g] || 0) + 1;
+  return { count: c.count, recent: (t.tickets || []).map(x => ({ id: x.id, subject: x.subject, status: x.status, created: x.created_at, tags: x.tags })), topTags: Object.entries(tags).sort((a, b) => b[1] - a[1]).slice(0, 20) };
+}
+
+let zdCache = { at: 0, dates: [] }, zdMeta = { status: {}, channel: {} }, zdRecs = [];
+async function zdSeries(from, to, gran) {
+  if (Date.now() - zdCache.at > 600000) {
+    const dates = []; zdMeta = { status: {}, channel: {} }; zdRecs = []; let url = '/api/v2/tickets.json?page[size]=100&sort_by=created_at';
+    for (let n = 0; url && n < 100; n++) { const j = await zdGet(url); for (const t of j.tickets || []) { dates.push(String(t.created_at).slice(0, 10)); zdRecs.push({ id: t.id, rq: t.requester_id, d: String(t.created_at).slice(0, 10), x: String(t.description || t.subject || '').toLowerCase().slice(0, 600) }); (zdMeta.status[t.status] = (zdMeta.status[t.status] || 0) + 1); const ch = (t.via && t.via.channel) || 'unknown'; zdMeta.channel[ch] = (zdMeta.channel[ch] || 0) + 1; } url = j.meta && j.meta.has_more && j.links && j.links.next ? j.links.next.replace(/^https:\/\/[^/]+/, '') : ''; }
+    zdCache = { at: Date.now(), dates };
+  }
+  const m = new Map();
+  for (const d of zdCache.dates) if (d >= from && d <= to) { const k = bucket(d, gran); m.set(k, (m.get(k) || 0) + 1); }
+  return [...m.entries()].sort().map(([t, v]) => ({ t, v }));
+}
+
+/* ---------- connection tests ---------- */
+async function testConn(id) {
+  try {
+    if (id === 'erpnext') { const j = await erpGet('/api/method/frappe.auth.get_logged_user'); return { ok: true, message: 'Connected as ' + j.message }; }
+    if (id === 'claude') { const r = await fetch('https://api.anthropic.com/v1/models', { headers: { 'x-api-key': sec('claude', 'key') || '', 'anthropic-version': '2023-06-01' } }); return r.ok ? { ok: true, message: 'Anthropic accepted the key' } : { ok: false, message: 'Anthropic answered ' + r.status }; }
+    if (id === 'meta') {
+      if (sec('meta', 'token') && val('meta', 'pages')) { const j = await metaGet('/' + val('meta', 'pages'), { fields: 'name,fan_count' }); return { ok: true, message: `Connected to Page "${j.name}" (${j.fan_count ?? '?'} followers)` }; }
+      const r = await fetch(`https://graph.facebook.com/${val('meta', 'appId')}?access_token=${val('meta', 'appId')}|${sec('meta', 'appSecret')}`); return r.ok ? { ok: true, message: 'Meta accepted the app ID and secret (no access token yet)' } : { ok: false, message: 'Meta answered ' + r.status };
+    }
+    if (id === 'google') { await googleToken(); return { ok: true, message: 'Google sign-in works' + (val('google', 'gscSite') ? '' : ' (Search Console site not set)') }; }
+    if (id === 'zendesk') { const c = await zdGet('/api/v2/tickets/count.json'); return { ok: true, message: 'Connected to Zendesk (' + (c.count && c.count.value) + ' tickets)' }; }
+    if (id === 'runo') { const j = await runoGet('/process'); return { ok: true, message: 'Connected to Runo (' + ((j.data || []).length) + ' process)' }; }
+    if (id === 'pagespeed') { const r = await fetch('https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=https://tritorc.com&key=' + encodeURIComponent(sec('pagespeed', 'key') || '')); return r.ok ? { ok: true, message: 'PageSpeed accepted the key' } : { ok: false, message: 'PageSpeed answered ' + r.status }; }
+  } catch (e) { return { ok: false, message: e.message }; }
+  return { ok: false, message: 'Saved. A live test is not built for this service yet.' };
+}
+
+/* ---------- AI connector ---------- */
+async function connector(name, action, body) {
+  if (name === 'ai' && action === 'content-brief') {
+    const key = sec('claude', 'key'); if (!key) throw new Error('Set the Claude API key on the Connections screen');
+    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model: val('claude', 'model') || 'claude-sonnet-5-5', max_tokens: 1500, messages: [{ role: 'user', content: 'Write a short content brief (audience, angle, outline, call to action) for this idea:\n\n' + (body.text || JSON.stringify(body.idea)) }] }) });
+    const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'Claude answered ' + r.status);
+    return { text: (j.content || []).map(c => c.text || '').join('') };
+  }
+  throw Object.assign(new Error('Connector ' + name + '/' + action + ' is not built yet'), { status: 501 });
+}
+
