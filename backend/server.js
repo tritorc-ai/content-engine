@@ -238,3 +238,92 @@ async function googleAds(days) {
   gadsCache = { at: Date.now(), v: { days, totals: { ...t, cpc: t.clicks ? Math.round(t.cost / t.clicks) : 0, costPerLead: t.leads ? Math.round(t.cost / t.leads) : null }, campaigns: camps, byDay: Object.entries(dly.reduce((m, r) => { const d = r.dimensionValues[0].value.replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3'); m[d] = (m[d] || 0) + (+r.metricValues[0].value); return m; }, {})).map(([d, v]) => [d, Math.round(v)]).sort() } };
   return gadsCache.v;
 }
+/* ---------- Facebook posts -> Library ("Pieces published"), series and change feed ---------- */
+let fbAt = 0;
+async function syncPosts(force) {
+  if (!force && Date.now() - fbAt < 1800000) return; fbAt = Date.now();
+  const page = val('meta', 'pages'), pt = (await metaGet('/' + page, { fields: 'access_token' })).access_token; if (!pt) throw new Error('no page token');
+  const r = await fetch('https://graph.facebook.com/v21.0/' + page + '/published_posts?' + new URLSearchParams({ fields: 'id,created_time,message,permalink_url,reactions.summary(true).limit(0),comments.summary(true).limit(0),shares', limit: '100', access_token: pt }));
+  const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || r.status);
+  DB.library = DB.library.filter(x => !String(x.id).startsWith('fb-'));
+  for (const p of j.data || []) { const msg = String(p.message || '').replace(/s+/g, ' ').trim(), tk = tkOf(msg), eng = ((p.reactions || {}).summary || {}).total_count || 0, cm = ((p.comments || {}).summary || {}).total_count || 0, sh = (p.shares || {}).count || 0;
+    DB.library.push({ id: 'fb-' + p.id, title: msg ? msg.slice(0, 90) : 'Facebook post (no text)', tk, product: TKN_NAME[tk] || '', channel: 'Facebook', lang: 'en', region: 'Global', campaign: '', hook: '', published: String(p.created_time).slice(0, 10), reach: 0, clicks: 0, leads: 0, quotes: 0, quoteValue: 0, orders: 0, revenue: 0, eng: eng + cm + sh, url: p.permalink_url }); }
+  saveDB();
+}
+let adsAt = 0;
+async function syncMetaAds(force) { // each Meta ad creative counts as a published piece on the Meta Ads channel
+  if (!force && Date.now() - adsAt < 1800000) return; adsAt = Date.now();
+  const acct = val('meta', 'adAccount'), j = await metaGet('/act_' + acct + '/ads', { fields: 'id,name,created_time,campaign{name}', limit: 500 });
+  DB.library = DB.library.filter(x => !String(x.id).startsWith('mad-'));
+  for (const a of j.data || []) { const tk = tkOf(a.name + ' ' + ((a.campaign || {}).name || '')); DB.library.push({ id: 'mad-' + a.id, title: 'Meta ad: ' + a.name, tk, product: TKN_NAME[tk] || '', channel: 'Meta Ads', lang: 'en', region: 'Global', campaign: (a.campaign || {}).name || '', hook: '', published: String(a.created_time).slice(0, 10), reach: 0, clicks: 0, leads: 0, quotes: 0, quoteValue: 0, orders: 0, revenue: 0 }); }
+  saveDB();
+}
+let blogAt = 0;
+async function syncBlog(force) { // blog posts from tritorc.com/blog: title and the date shown on each card
+  if (!force && Date.now() - blogAt < 3600000) return; blogAt = Date.now();
+  const r = await fetch('https://tritorc.com/blog', { headers: { 'User-Agent': 'Mozilla/5.0 ContentEngine' } }); if (!r.ok) throw new Error('blog ' + r.status);
+  const h = (await r.text()).split(String.fromCharCode(92) + '"').join('"'), pos = []; let p = 0;
+  while ((p = h.indexOf('"slug":"', p)) >= 0) { pos.push(p); p += 8; }
+  DB.library = DB.library.filter(x => !String(x.id).startsWith('web-'));
+  const seen = new Set();
+  pos.forEach((a, i) => { const seg = h.slice(a, pos[i + 1] || a + 6000), sl = /"slug":"([^"]+)/.exec(seg), ti = /"title":"([^"]+)/.exec(seg), up = /"updatedOn":"(20[0-9][0-9]-[0-9][0-9]-[0-9][0-9])/.exec(seg); if (!sl || !ti || !up || /demo/.test(sl[1]) || seen.has(sl[1])) return; seen.add(sl[1]); const title = ti[1].split(String.fromCharCode(92) + 'u0026').join('&'), tk = tkOf(title);
+    DB.library.push({ id: 'web-' + sl[1], title, tk, product: TKN_NAME[tk] || '', channel: 'Website', lang: 'en', region: 'Global', campaign: '', hook: '', published: up[1], reach: 0, clicks: 0, leads: 0, quotes: 0, quoteValue: 0, orders: 0, revenue: 0, url: 'https://tritorc.com/blog/' + sl[1] }); });
+  saveDB();
+}
+
+let compAt = 0;
+const AUCTION = [ // Google Ads auction insights, India hydraulic torque wrench campaigns, 8 Nov to 7 Dec 2026 (read from the Ads UI)
+  { d: 'amazon.in', is: '13.87%', ov: '18.50%' }, { d: 'tubecleaner.co.in', is: '13.85%', ov: '22.69%' }, { d: 'torcstark.com', is: '10.46%', ov: '16.19%' },
+  { d: 'hytorc.com', is: 'under 10%', ov: '12.94%' }, { d: 'torquemaster.in', is: 'under 10%', ov: '9.92%' }];
+async function syncCompetitors(force) { // competitor blog posts (torcstark feed, real dates) and ads that show against ours
+  if (!force && Date.now() - compAt < 3600000) return; compAt = Date.now();
+  DB.compPosts = DB.compPosts.filter(x => !String(x.id).startsWith('cw-'));
+  DB.compAds = DB.compAds.filter(x => !String(x.id).startsWith('cw-'));
+  try {
+    const r = await fetch('https://torcstark.com/blog/feed', { headers: { 'User-Agent': 'Mozilla/5.0 ContentEngine' } });
+    if (r.ok) { const x = await r.text(); for (const m of x.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>[\s\S]*?<pubDate>([^<]+)/g)) {
+      const title = m[1].trim().split('&#8211;').join('-').split('&amp;').join('&').split('&#8217;').join("'"), date = new Date(m[2]).toISOString().slice(0, 10);
+      DB.compPosts.push({ id: 'cw-torcstark-' + date + '-' + title.length, comp: 'torcstark.com', channel: 'Website', title, date, eng: 0, tk: tkOf(title) }); } }
+  } catch (e) { console.log('comp feed: ' + e.message); }
+  const today = new Date().toISOString().slice(0, 10);
+  AUCTION.forEach(a => DB.compAds.push({ id: 'cw-ad-' + a.d, comp: a.d, plat: 'Google Ads', angle: 'Bids on the same searches as our hydraulic torque wrench ads (impression share ' + a.is + ', overlap with us ' + a.ov + ')', fmt: 'Search', start: today, live: 'yes', landing: 'https://' + a.d, regions: 'India', tk: 'torque-wrench' }));
+  saveDB();
+}
+async function changesFeed(from, to) {
+  const out = [];
+  try { await syncPosts(); await syncBlog(); await syncMetaAds(); DB.library.filter(x => x.published >= from && x.published <= to).forEach(x => out.push({ date: x.published, type: 'Content', text: 'Published on ' + x.channel + ': ' + x.title, link: x.url })); } catch (e) { console.log('changes posts: ' + e.message); }
+  try { const j = await erpGet('/api/resource/Sales Invoice', { fields: JSON.stringify(['name', 'customer', 'posting_date', 'net_total']), filters: JSON.stringify([['docstatus', '=', 1], ['posting_date', '>=', from], ['posting_date', '<=', to], ['net_total', '>=', 1000000]]), limit_page_length: 100 }); (j.data || []).forEach(i => out.push({ date: i.posting_date, type: 'Sales', text: 'Large order: ' + i.customer + ', ' + (i.net_total / 1e5).toFixed(1) + ' L (ERP Next)' })); } catch (e) { console.log('changes erp: ' + e.message); }
+  try { const acct = val('meta', 'adAccount'), j = await metaGet('/act_' + acct + '/campaigns', { fields: 'name,created_time,status', limit: 100 }); (j.data || []).filter(c => String(c.created_time).slice(0, 10) >= from && String(c.created_time).slice(0, 10) <= to).forEach(c => out.push({ date: String(c.created_time).slice(0, 10), type: 'Ads', text: 'Meta campaign created: ' + c.name })); } catch (e) { console.log('changes meta: ' + e.message); }
+  try { await zdSeries('2000-01-01', '2999-01-01', 'day'); const m = {}; zdCache.dates.forEach(d => { if (d >= from && d <= to) m[d] = (m[d] || 0) + 1; }); Object.entries(m).filter(([, n]) => n >= 8).forEach(([d, n]) => out.push({ date: d, type: 'Support', text: n + ' website chats opened in one day (Zendesk)' })); } catch (e) { console.log('changes zendesk: ' + e.message); }
+  try { const rc = await runoCalls(), m = {}; rc.list.forEach(x => { if (x.d >= from && x.d <= to) m[x.d] = (m[x.d] || 0) + 1; }); Object.entries(m).filter(([, n]) => n >= 45).forEach(([d, n]) => out.push({ date: d, type: 'Calls', text: n + ' calls on one day (Runo)' })); } catch (e) { console.log('changes runo: ' + e.message); }
+  try { await syncSearch(); DB.pages.forEach(p => { const c = p.prev ? (p.clicks - p.prev) / p.prev * 100 : 0; if (p.prev >= 10 && Math.abs(c) >= 40 && to >= new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10)) out.push({ date: to, type: 'Search', text: p.url + ' clicks ' + (c > 0 ? 'up ' : 'down ') + Math.round(Math.abs(c)) + '% against the 28 days before (Search Console)' }); }); } catch (e) { }
+  return out.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+const TKN_NAME = { 'torque-wrench': 'Hydraulic torque wrenches', 'bolt-tensioner': 'Bolt tensioners', 'tube-expander': 'Tube expanders', 'line-boring': 'Onsite machining', flange: 'Flange management', 'hot-tap': 'Hot tapping', calibration: 'Calibration services', 'pipe-cutting': 'Pipe cutting and bevelling', 'bolt-heating': 'Bolt heating', 'wind-bolting': 'Wind turbine bolting' };
+
+/* GA4: events counted as a lead (change with PUT /settings {"leadEvents":[...]}) */
+async function ga4Leads(from, to, gran) {
+  const prop = val('google', 'ga4') || '299470332', events = DB.settings.leadEvents || ['form_submit', 'phone_click'];
+  const tok = await googleToken();
+  const r = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${prop}:runReport`, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ dateRanges: [{ startDate: from, endDate: to }], dimensions: [{ name: 'date' }], metrics: [{ name: 'eventCount' }], dimensionFilter: { filter: { fieldName: 'eventName', inListFilter: { values: events } } }, limit: 10000 }) });
+  const j = await r.json(); if (!r.ok) throw new Error('GA4: ' + ((j.error && j.error.message) || r.status));
+  const m = new Map();
+  for (const row of j.rows || []) { const d = row.dimensionValues[0].value, k = bucket(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`, gran); m.set(k, (m.get(k) || 0) + +row.metricValues[0].value); }
+  return [...m.entries()].sort().map(([t, v]) => ({ t, v }));
+}
+
+/* ---------- Meta (Facebook, Instagram, ads), read only with the system user token ---------- */
+async function metaGet(p, params) {
+  const t = sec('meta', 'token'); if (!t) throw new Error('Meta access token is not saved');
+  const r = await fetch('https://graph.facebook.com/v21.0' + p + '?' + new URLSearchParams({ ...params, access_token: t }));
+  const j = await r.json(); if (!r.ok) throw new Error('Meta: ' + ((j.error && j.error.message) || r.status));
+  return j;
+}
+async function metaSummary(days) {
+  const page = val('meta', 'pages'), acct = val('meta', 'adAccount'), out = { page: null, ads: null, errors: [] };
+  const since = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10), until = new Date().toISOString().slice(0, 10);
+  try { out.page = await metaGet('/' + page, { fields: 'name,fan_count,followers_count' }); } catch (e) { out.errors.push('page: ' + e.message); }
+  try { const j = await metaGet('/act_' + acct + '/insights', { fields: 'spend,impressions,reach,clicks,cpc,cpm,actions', time_range: JSON.stringify({ since, until }) }); out.ads = (j.data || [])[0] || { note: 'No ad activity in this period' }; } catch (e) { out.errors.push('ads: ' + e.message); }
+  return out;
+}
+
