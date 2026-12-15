@@ -76,3 +76,89 @@ module.exports = function (ctx) {
     return coll;
   }
 
+  /* ---------- text extraction ---------- */
+  let PDFTT; const pdftotext = () => {
+    if (PDFTT !== undefined) return PDFTT;
+    for (const c of [C.pdftotext, 'pdftotext', '/usr/bin/pdftotext']) {
+      if (!c) continue; try { if (cp.spawnSync(c, ['-v'], { timeout: 5000 }).error == null) return (PDFTT = c); } catch { }
+    }
+    return (PDFTT = '');
+  };
+  function zipEntries(buf) {
+    let e = buf.length - 22; while (e >= 0 && buf.readUInt32LE(e) !== 0x06054b50) e--;
+    if (e < 0) return [];
+    const n = buf.readUInt16LE(e + 10); let o = buf.readUInt32LE(e + 16); const out = [];
+    for (let i = 0; i < n; i++) {
+      if (buf.readUInt32LE(o) !== 0x02014b50) break;
+      const m = buf.readUInt16LE(o + 10), cs = buf.readUInt32LE(o + 20), nl = buf.readUInt16LE(o + 28), xl = buf.readUInt16LE(o + 30), cl = buf.readUInt16LE(o + 32), lo = buf.readUInt32LE(o + 42);
+      out.push({ name: buf.toString('utf8', o + 46, o + 46 + nl), method: m, csize: cs, off: lo }); o += 46 + nl + xl + cl;
+    }
+    return out;
+  }
+  function zipRead(buf, en) {
+    const nl = buf.readUInt16LE(en.off + 26), xl = buf.readUInt16LE(en.off + 28), s = en.off + 30 + nl + xl, raw = buf.subarray(s, s + en.csize);
+    return en.method === 8 ? zlib.inflateRawSync(raw) : raw;
+  }
+  const xmlText = x => x.replace(/<\/(w:p|row|si)>/g, '\n').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/[ \t]+/g, ' ');
+  function extract(file, ext) {
+    ext = ext.toLowerCase();
+    try {
+      if (ext === '.pdf') {
+        const t = pdftotext(); if (!t) return { text: '', pages: 0, note: 'no PDF reader on this server' };
+        const r = cp.spawnSync(t, ['-layout', '-enc', 'UTF-8', file, '-'], { maxBuffer: 256 * 1024 * 1024, timeout: 120000 });
+        const s = String(r.stdout || ''); return { text: s.replace(/\f/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim(), pages: (s.match(/\f/g) || []).length || (s.trim() ? 1 : 0) };
+      }
+      if (ext === '.txt' || ext === '.md' || ext === '.csv' || ext === '.html') return { text: fs.readFileSync(file, 'utf8').replace(/<[^>]+>/g, ' ').replace(/[ \t]+/g, ' ').trim(), pages: 0 };
+      if (ext === '.xlsx' || ext === '.docx') {
+        const b = fs.readFileSync(file), es = zipEntries(b), want = ext === '.xlsx' ? es.filter(x => /(sharedStrings|worksheets\/sheet\d+)\.xml$/.test(x.name)) : es.filter(x => /word\/document\.xml$/.test(x.name));
+        return { text: want.map(x => xmlText(zipRead(b, x).toString('utf8').replace(/<\/c>/g, ' | '))).join('\n').trim(), pages: 0 };
+      }
+    } catch (e) { return { text: '', pages: 0, note: String(e.message).slice(0, 100) }; }
+    return { text: '', pages: 0 };
+  }
+  function topicsOf(text) {
+    const t = String(text || '').slice(0, MAXTEXT), out = [];
+    for (const [k, re] of Object.entries(TOPICS)) { const m = t.match(new RegExp(re.source, 'gi')); if (m && m.length >= 2) out.push(k); }
+    return out;
+  }
+
+  const escH = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const unx = s => String(s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&');
+  function xlsxHtml(buf, title) {
+    const es = zipEntries(buf), get = re => es.filter(x => re.test(x.name)), rd = x => zipRead(buf, x).toString('utf8');
+    const ss = []; for (const x of get(/sharedStrings\.xml$/)) for (const m of rd(x).matchAll(/<si>([\s\S]*?)<\/si>/g)) ss.push(unx([...m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(t => t[1]).join('')));
+    const names = []; for (const x of get(/xl\/workbook\.xml$/)) for (const m of rd(x).matchAll(/<sheet\b[^>]*name="([^"]*)"/g)) names.push(unx(m[1]));
+    const sheets = get(/worksheets\/sheet\d+\.xml$/).sort((a, b) => parseInt(a.name.match(/(\d+)\.xml/)[1]) - parseInt(b.name.match(/(\d+)\.xml/)[1]));
+    const col = r => { let n = 0; for (const ch of r.replace(/\d+/g, '')) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+    let out = '';
+    sheets.forEach((x, si) => {
+      const rows = []; let mx = 0;
+      for (const rm of rd(x).matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) { const cells = []; for (const cm of rm[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) { const at = cm[1], ref = (/r="([A-Z]+\d+)"/.exec(at) || [])[1], t = (/t="(\w+)"/.exec(at) || [])[1], body = cm[2] || ''; let v = ''; if (t === 's') v = ss[parseInt((/<v>(\d+)<\/v>/.exec(body) || [])[1], 10)] || ''; else if (t === 'inlineStr') v = unx([...body.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(q => q[1]).join('')); else v = unx((/<v>([\s\S]*?)<\/v>/.exec(body) || [])[1] || ''); if (ref) { cells[col(ref)] = v; mx = Math.max(mx, col(ref) + 1); } } rows.push(cells); if (rows.length >= 3000) break; }
+      out += '<h2>' + escH(names[si] || 'Sheet ' + (si + 1)) + '</h2><div class="w"><table>' + rows.filter(r => r.some(v => v)).map((r, i) => '<tr>' + Array.from({ length: mx }, (_, k) => (i === 0 ? '<th>' : '<td>') + escH(r[k] || '') + (i === 0 ? '</th>' : '</td>')).join('') + '</tr>').join('') + '</table></div>';
+    });
+    return '<!doctype html><html><head><meta charset="utf-8"><title>' + escH(title) + '</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:14px system-ui,Segoe UI,Arial,sans-serif;margin:0;padding:18px 22px;color:#1f2937;background:#f6f7f9}h1{font-size:18px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 8px}.w{overflow:auto;background:#fff;border:1px solid #d6dbe3;border-radius:8px}table{border-collapse:collapse;min-width:100%}th,td{border-bottom:1px solid #e5e8ee;padding:6px 10px;text-align:left;vertical-align:top;max-width:420px}th{background:#eef1f5;position:sticky;top:0}p{color:#5f6675;margin:0}</style></head><body><h1>' + escH(title) + '</h1><p>Read-only preview. Use Download in the Library for the original file.</p>' + out + '</body></html>';
+  }
+  /* ---------- records ---------- */
+  const pub = d => ({ id: d._id, name: d.name, folder: d.folder, kind: d.kind, owner: d.owner, pages: d.pages || 0, size: d.size || 0, added: d.added, tks: d.tks || '', status: d.status, ext: d.ext, hasFile: fs.existsSync(path.join(FILES, d._id + (d.ext || ''))), note: d.note || '' });
+  async function refresh() { const c = await col(); cache = (await c.find({}, { projection: { text: 0 } }).sort({ added: -1 }).toArray()); cacheAt = Date.now(); return cache; }
+
+  const sha256 = f => new Promise((ok, no) => { const h = crypto.createHash('sha256'); fs.createReadStream(f).on('data', x => h.update(x)).on('end', () => ok(h.digest('hex'))).on('error', no); });
+  /* give every record without a fingerprint one, so older files take part in duplicate checks */
+  async function backfill() {
+    const c = await col(); let n = 0;
+    for (const d of await c.find({ sha: { $exists: false } }, { projection: { ext: 1 } }).toArray()) { const f = path.join(FILES, d._id + (d.ext || '')); if (!fs.existsSync(f)) continue; try { await c.updateOne({ _id: d._id }, { $set: { sha: await sha256(f) } }); n++; } catch { } }
+    return n;
+  }
+  /* store a file already on disk (used by upload and by the bulk import script) */
+  async function addFile(src, o) {
+    const c = await col(), ext = (path.extname(o.name || src) || '').toLowerCase(), id = o.id || crypto.randomBytes(6).toString('hex');
+    const sha = await sha256(src);
+    if (!o.allowDup) { const dup = await c.findOne({ sha }, { projection: { name: 1, folder: 1 } }); if (dup) return { duplicate: true, of: { id: dup._id, name: dup.name, folder: dup.folder } }; }
+    fs.mkdirSync(FILES, { recursive: true }); const dst = path.join(FILES, id + ext);
+    if (path.resolve(src) !== path.resolve(dst)) fs.copyFileSync(src, dst);
+    const folder = FOLDERS.includes(o.folder) ? o.folder : 'Product catalogs', so = o.index ? false : (STORE_ONLY.has(folder) || o.storeOnly);
+    const x = so ? { text: '', pages: 0 } : extract(dst, ext), text = x.text.slice(0, MAXTEXT);
+    const rec = { _id: id, name: String(o.name || path.basename(src)).slice(0, 200), folder, kind: o.kind || KIND_BY_FOLDER[folder] || 'other', owner: o.owner || 'Tritorc', ext, size: fs.statSync(dst).size, pages: x.pages || 0, added: o.added || new Date().toISOString().slice(0, 10), sha, tks: so ? '' : topicsOf(text).join(','), status: so ? 'stored' : (text ? 'indexed' : 'pending'), text, note: o.note || x.note || '' };
+    await c.insertOne(rec); cache = []; cacheAt = 0; corp = null; return pub(rec);
+  }
+
