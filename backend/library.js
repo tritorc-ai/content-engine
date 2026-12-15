@@ -162,3 +162,86 @@ module.exports = function (ctx) {
     await c.insertOne(rec); cache = []; cacheAt = 0; corp = null; return pub(rec);
   }
 
+  /* ---------- routes ---------- */
+  const readRaw = (req, max) => new Promise((ok, no) => { const ch = []; let n = 0; req.on('data', d => { n += d.length; if (n > max) { no(new Error('File is larger than ' + Math.round(max / 1048576) + ' MB.')); req.destroy(); } else ch.push(d); }); req.on('end', () => ok(Buffer.concat(ch))); req.on('error', no); });
+  async function route(req, res, p, M, U) {
+    let m0; const admin = U && U.role === 'admin', fail = (code, msg) => (send(res, code, { error: msg }), true);
+    try {
+      if (p === '/library/config' && M === 'GET') {
+        let docs = null, err = ''; if (C.mongoUri) { try { docs = (await col().then(c => c.countDocuments())); } catch (e) { err = e.message; } }
+        return send(res, 200, { folders: FOLDERS, storeOnly: [...STORE_ONLY], hasUri: !!C.mongoUri, connected: docs != null, docs, error: err, pdfReader: !!pdftotext() }), true;
+      }
+      if (p === '/library/config' && M === 'PUT') {
+        if (!admin) return fail(403, 'Admin only.');
+        let b = ''; await new Promise(ok => { req.on('data', d => b += d); req.on('end', ok); }); b = JSON.parse(b || '{}');
+        const uri = String(b.mongoUri || '').trim(); if (!/^mongodb(\+srv)?:\/\//.test(uri)) return fail(400, 'That is not a MongoDB connection string (it starts with mongodb+srv://).');
+        const old = { u: C.mongoUri, c: coll, cl: client }; C.mongoUri = uri; coll = null; client = null;
+        try { await col(); } catch (e) { C.mongoUri = old.u; coll = old.c; client = old.cl; return fail(400, e.message); }
+        saveC(); return send(res, 200, { ok: true }), true;
+      }
+      if (p === '/library/preview' && M === 'GET') {
+        const id = new URL(req.url, 'http://x').searchParams.get('id') || '', c = await col(), dd = await c.findOne({ _id: id }, { projection: { text: 0 } });
+        if (!dd || dd.ext !== '.xlsx') return fail(404, 'No such spreadsheet.');
+        const f = path.join(FILES, dd._id + dd.ext); if (!fs.existsSync(f)) return fail(404, 'The file itself is not on this server yet.');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(xlsxHtml(fs.readFileSync(f), dd.name)); return true;
+      }
+      if (p === '/library/check' && M === 'GET') {
+        const q = new URL(req.url, 'http://x').searchParams, nm = String(q.get('name') || ''), sz = parseInt(q.get('size') || '0', 10), c = await col();
+        const sh = String(q.get('sha') || '').toLowerCase(); if (/^[0-9a-f]{64}$/.test(sh)) { const hs = await c.findOne({ sha: sh }, { projection: { name: 1, folder: 1 } }); if (hs) return send(res, 200, { match: { id: hs._id, name: hs.name, folder: hs.folder }, by: 'content' }), true; }
+        const hits = sz ? await c.find({ size: sz }, { projection: { name: 1, folder: 1 } }).toArray() : [], hit = hits.find(h => h.name === nm || h.name.endsWith('/' + nm));
+        return send(res, 200, { match: hit ? { id: hit._id, name: hit.name, folder: hit.folder } : null }), true;
+      }
+      if (p === '/library/viewer' && M === 'GET') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(VIEWER); return true; }
+      if ((m0 = p.match(/^\/library\/docs\/(\w+)\/info$/)) && M === 'GET') { const c = await col(), d = await c.findOne({ _id: m0[1] }, { projection: { name: 1, ext: 1 } }); return d ? (send(res, 200, { name: d.name, ext: d.ext }), true) : fail(404, 'No such document.'); }
+      if (p === '/library/docs' && M === 'GET') {
+        const q = new URL(req.url, 'http://x').searchParams, folder = q.get('folder') || '', s = (q.get('q') || '').trim();
+        const c = await col();
+        if (s) {
+          const re = new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), rows = await c.find({ $or: [{ name: re }, { text: re }], ...(folder ? { folder } : {}) }, { projection: { text: 1, name: 1, folder: 1, kind: 1, owner: 1, pages: 1, size: 1, added: 1, tks: 1, status: 1, ext: 1 } }).limit(60).toArray();
+          return send(res, 200, rows.map(d => { const i = d.text ? d.text.search(re) : -1; return Object.assign(pub(d), { snippet: i >= 0 ? d.text.slice(Math.max(0, i - 80), i + 160).replace(/\s+/g, ' ') : '' }); })), true;
+        }
+        if (!cache.length || Date.now() - cacheAt > 30000) await refresh();
+        return send(res, 200, cache.filter(d => !folder || d.folder === folder).map(pub)), true;
+      }
+      let m;
+      if ((m = p.match(/^\/library\/file\/(\w+)$/)) && M === 'GET') {
+        const c = await col(), d = await c.findOne({ _id: m[1] }, { projection: { text: 0 } }); if (!d) return fail(404, 'No such document.');
+        const f = path.join(FILES, d._id + (d.ext || '')); if (!fs.existsSync(f)) return fail(404, 'The file itself is not on this server yet (only its record is).');
+        const mime = { '.pdf': 'application/pdf', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.html': 'text/html; charset=utf-8', '.zip': 'application/zip', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.txt': 'text/plain; charset=utf-8', '.glb': 'model/gltf-binary', '.stl': 'model/stl', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' }[d.ext] || 'application/octet-stream';
+        const size = fs.statSync(f).size, rg = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || ''); let s0 = 0, e0 = size - 1, code = 200;
+        if (rg && (rg[1] || rg[2])) { if (rg[1] === '') s0 = Math.max(0, size - parseInt(rg[2], 10)); else { s0 = parseInt(rg[1], 10); if (rg[2]) e0 = Math.min(size - 1, parseInt(rg[2], 10)); } if (s0 > e0 || s0 >= size) { res.writeHead(416, { 'Content-Range': 'bytes */' + size }); res.end(); return true; } code = 206; }
+        res.writeHead(code, { 'Content-Type': mime, 'Content-Length': e0 - s0 + 1, 'Accept-Ranges': 'bytes', ...(code === 206 ? { 'Content-Range': 'bytes ' + s0 + '-' + e0 + '/' + size } : {}), 'Content-Disposition': (new URL(req.url, 'http://x').searchParams.get('view') && INLINE.has(d.ext) ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(d.name.endsWith(d.ext) ? d.name : d.name + d.ext), 'X-Content-Type-Options': 'nosniff', ...(d.ext === '.html' ? { 'Content-Security-Policy': 'sandbox allow-scripts allow-popups allow-modals' } : {}) });
+        fs.createReadStream(f, { start: s0, end: e0 }).pipe(res); return true;
+      }
+      if (p === '/library/upload' && M === 'POST') {
+        if (!admin) return fail(403, 'Admin only.');
+        const q = new URL(req.url, 'http://x').searchParams, name = (q.get('name') || 'document').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 180);
+        const tmp = path.join(FILES, '.upload-' + crypto.randomBytes(4).toString('hex')); fs.mkdirSync(FILES, { recursive: true });
+        let n = 0, over = false; const ws = fs.createWriteStream(tmp);
+        try {
+          await new Promise((ok, no) => { req.on('data', ch => { n += ch.length; if (n > MAXUP && !over) { over = true; req.unpipe(ws); ws.destroy(); } }); req.on('end', () => over ? no(new Error('File is larger than ' + Math.round(MAXUP / 1073741824) + ' GB.')) : ws.end()); req.on('error', no); ws.on('error', no); ws.on('finish', ok); req.pipe(ws); });
+          if (!n) return fail(400, 'The file was empty.');
+          const r = await addFile(tmp, { name, folder: q.get('folder') || 'Product catalogs', owner: q.get('owner') || 'Tritorc', kind: q.get('kind') || '' }); return send(res, 200, r), true;
+        } finally { try { fs.unlinkSync(tmp); } catch { } }
+      }
+      if ((m = p.match(/^\/library\/docs\/(\w+)$/))) {
+        if (!admin) return fail(403, 'Admin only.');
+        const c = await col();
+        if (M === 'DELETE') { const d = await c.findOneAndDelete({ _id: m[1] }); if (d && d.ext != null) try { fs.unlinkSync(path.join(FILES, d._id + d.ext)); } catch { } cache = []; corp = null; return send(res, 200, { ok: true }), true; }
+        if (M === 'PUT') {
+          let b = ''; await new Promise(ok => { req.on('data', d => b += d); req.on('end', ok); }); b = JSON.parse(b || '{}'); const set = {};
+          if (b.folder && FOLDERS.includes(b.folder)) set.folder = b.folder; if (b.name) set.name = String(b.name).slice(0, 200); if (b.owner) set.owner = String(b.owner).slice(0, 80); if (b.kind) set.kind = String(b.kind).slice(0, 40);
+          if (Object.keys(set).length) await c.updateOne({ _id: m[1] }, { $set: set }); cache = []; return send(res, 200, { ok: true }), true;
+        }
+      }
+    } catch (e) { return fail(500, String(e.message || e).slice(0, 300)); }
+    return false;
+  }
+  /* documents in the shape the engine's own Documents table and gap checks already use */
+  const engineDocs = () => cache.filter(d => d.status === 'indexed' && !STORE_ONLY.has(d.folder)).map(d => ({ id: 'lib-' + d._id, name: d.name, kind: d.kind, owner: d.owner, pages: d.pages || 0, added: d.added, tks: d.tks || '', status: 'indexed', note: d.folder }));
+  setTimeout(() => { if (C.mongoUri) backfill().then(n => n && console.log('library: fingerprinted ' + n + ' files')).catch(() => { }); }, 25000);
+  /* every indexed document with its text, kept for five minutes (used by the recommendations) */
+  let corp = null, corpAt = 0;
+  async function corpus() { if (corp && Date.now() - corpAt < 300000) return corp; const c = await col(); corp = await c.find({ status: 'indexed' }).toArray(); corpAt = Date.now(); return corp; }
+  return { backfill, route, refresh, engineDocs, addFile, extract, zipEntries, zipRead, col, FOLDERS, TOPICS, corpus, fileExists: d => fs.existsSync(path.join(FILES, d._id + (d.ext || ''))), filePath: d => path.join(FILES, d._id + (d.ext || '')), records: async () => (cache && Date.now() - cacheAt < 300000) ? cache : refresh(), dropCorpus: () => { corp = null; }, ready: () => !!C.mongoUri };
+};
