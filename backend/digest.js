@@ -220,3 +220,85 @@ module.exports = function (ctx) {
     return { subject, html: h, text, mode, note: why, missing: NOTES, week: W };
   }
 
+  /* ---------- sending ---------- */
+  const b64 = s => Buffer.from(s, 'utf8').toString('base64'), wrap = s => s.replace(/(.{76})/g, '$1\r\n');
+  const mime = o => { const bd = 'ce' + Date.now().toString(36); return ['From: ' + (o.fromName ? '=?UTF-8?B?' + b64(o.fromName) + '?= ' : '') + '<' + o.from + '>', 'To: ' + o.to.join(', '), 'Subject: =?UTF-8?B?' + b64(o.subject) + '?=', 'Date: ' + new Date().toUTCString(), 'MIME-Version: 1.0', 'Content-Type: multipart/alternative; boundary="' + bd + '"', '', '--' + bd, 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrap(b64(o.text)), '--' + bd, 'Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrap(b64(o.html)), '--' + bd + '--', ''].join('\r\n'); };
+  async function smtpSend(o) {
+    const S = smtpCfg(), port = +S.port || 465; let sock = port === 465 ? tls.connect({ host: S.host, port, servername: net.isIP(S.host) ? undefined : S.host }) : net.connect({ host: S.host, port }), buf = '', waiting = null;
+    const attach = s => { s.on('data', d => { buf += d.toString(); if (waiting) { const w = waiting; waiting = null; w(); } }); };
+    attach(sock);
+    const read = () => new Promise((res, rej) => { const tm = setTimeout(() => rej(new Error('SMTP server did not answer')), 25000); sock.once('error', rej); const chk = () => { const L = buf.split('\r\n'); if (L.length > 1 && /^\d{3} /.test(L[L.length - 2])) { clearTimeout(tm); const r = buf; buf = ''; res(r); } else waiting = chk; }; chk(); });
+    const cmd = async (line, ok) => { if (line != null) sock.write(line + '\r\n'); const r = await read(); if (!r.startsWith(ok)) throw new Error('SMTP: ' + r.trim().split('\r\n').pop().slice(0, 120)); return r; };
+    try {
+      await cmd(null, '220'); let r = await cmd('EHLO content-engine', '250');
+      if (port !== 465) { await cmd('STARTTLS', '220'); sock.removeAllListeners('data'); sock = tls.connect({ socket: sock, servername: net.isIP(S.host) ? undefined : S.host }); buf = ''; attach(sock); await cmd('EHLO content-engine', '250'); }
+      if (S.user) { await cmd('AUTH LOGIN', '334'); await cmd(b64(S.user), '334'); await cmd(b64(S.pass), '235'); }
+      await cmd('MAIL FROM:<' + o.from + '>', '250'); for (const t of o.to) await cmd('RCPT TO:<' + t + '>', '25');
+      await cmd('DATA', '354'); await cmd(mime(o).replace(/\r\n\./g, '\r\n..') + '\r\n.', '250'); try { sock.write('QUIT\r\n'); } catch { }
+    } finally { try { sock.destroy(); } catch { } }
+  }
+  async function brevoSend(o) {
+    const r = await fetch('https://api.brevo.com/v3/smtp/email', { method: 'POST', headers: { 'api-key': C.brevoKey, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ sender: { email: o.from, name: o.fromName || undefined }, to: o.to.map(email => ({ email })), subject: o.subject, htmlContent: o.html, textContent: o.text }) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error('Brevo: ' + (j.message || r.status));
+  }
+  const smtpCfg = () => C.provider === 'outlook' ? { host: 'smtp.office365.com', port: 587, user: C.smtp.user || C.fromEmail, pass: C.smtp.pass } : C.smtp;
+  function ready() { if (!C.fromEmail) return 'Set the From address first.'; if (C.provider === 'outlook') return C.smtp.pass ? '' : 'Type the Outlook password (or app password) first.'; if (C.provider === 'smtp') return C.smtp.host ? '' : 'Set the SMTP host first.'; return C.brevoKey ? '' : 'Set the Brevo API key first.'; }
+  async function deliver(to, mail, kind) {
+    const bad = ready(); if (bad) throw new Error(bad);
+    const o = { from: C.fromEmail, fromName: C.fromName, to, subject: mail.subject, html: mail.html, text: mail.text };
+    try { C.provider === 'brevo' ? await brevoSend(o) : await smtpSend(o); C.log.unshift({ at: new Date().toISOString(), kind, to: to.length + ' recipient' + (to.length > 1 ? 's' : ''), ok: true, mode: mail.mode }); }
+    catch (e) { e.message = e.message || (e.errors && e.errors[0] && (e.errors[0].message || e.errors[0].code)) || e.code || 'Could not connect to the mail server'; C.log.unshift({ at: new Date().toISOString(), kind, to: to.length + ' recipient' + (to.length > 1 ? 's' : ''), ok: false, error: e.message }); C.log = C.log.slice(0, 30); save(); throw e; }
+    C.log = C.log.slice(0, 30); save();
+  }
+
+  /* ---------- schedule: Monday 08:00 IST (also catches up until 12:00 if the server was down) ---------- */
+  let PV = rd('digest-preview.json', null), busy = false;
+  const fresh = () => PV && Date.now() - PV.builtMs < 12 * 3600000 ? PV.mail : null;
+  async function tick() {
+    if (busy || !C.enabled || !C.recipients.length || ready()) return;
+    const n = IST(); if (n.getUTCDay() !== 1 || n.getUTCHours() < 8 || n.getUTCHours() >= 12) return;
+    const key = weekRange().key; if (C.lastSentWeek === key) return;
+    busy = true; C.lastSentWeek = key; save();
+    try { await deliver(C.recipients, await build(), 'scheduled'); console.log('weekly digest sent to ' + C.recipients.length); } catch (e) { console.log('weekly digest failed: ' + e.message); C.lastSentWeek = ''; save(); } finally { busy = false; }
+  }
+  setInterval(() => tick().catch(() => { }), 60000);
+
+  setTimeout(() => ctx.cw.scan(false).catch(() => { }), 30000); setInterval(() => ctx.cw.scan(false).catch(() => { }), 3600000);
+  const view = () => ({ enabled: C.enabled, recipients: C.recipients, greeting: C.greeting, provider: C.provider, fromEmail: C.fromEmail, fromName: C.fromName, hasBrevoKey: !!C.brevoKey, smtp: { host: C.smtp.host, port: C.smtp.port, user: C.smtp.user, hasPass: !!C.smtp.pass }, hasClaudeKey: !!ctx.sec('claude', 'key'), hasGroqKey: !!C.groqKey, groqModel: C.groqModel, lastSentWeek: C.lastSentWeek, log: C.log.slice(0, 10), schedule: 'Every Monday at 08:00 IST' });
+  const EM = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+  async function route(req, res, p, M) {
+    if (p === '/digest/config' && M === 'GET') return send(res, 200, view()), true;
+    if (p === '/digest/config' && M === 'PUT') {
+      const b = await readBody(req);
+      if (b.recipients != null) { const r = [...new Set((Array.isArray(b.recipients) ? b.recipients : String(b.recipients).split(/[\s,;]+/)).map(x => String(x).trim().toLowerCase()).filter(Boolean))], badOne = r.find(x => !EM.test(x)); if (badOne) return send(res, 400, { error: 'Not a valid e-mail address: ' + badOne }), true; C.recipients = r; }
+      ['enabled'].forEach(k => { if (b[k] != null) C[k] = !!b[k]; });
+      ['greeting', 'fromName'].forEach(k => { if (b[k] != null) C[k] = String(b[k]).slice(0, 120); });
+      if (b.fromEmail != null) { const f = String(b.fromEmail).trim(); if (f && !EM.test(f)) return send(res, 400, { error: 'The From address is not valid.' }), true; C.fromEmail = f; }
+      if (['brevo', 'smtp', 'outlook'].includes(b.provider)) C.provider = b.provider;
+      if (b.groqKey) C.groqKey = String(b.groqKey).trim(); if (b.groqModel) C.groqModel = String(b.groqModel).trim();
+      if (b.brevoKey) C.brevoKey = String(b.brevoKey).trim();
+      if (b.smtp) { const s = b.smtp; if (s.host != null) C.smtp.host = String(s.host).trim(); if (s.port) C.smtp.port = +s.port || 465; if (s.user != null) C.smtp.user = String(s.user).trim(); if (s.pass) C.smtp.pass = String(s.pass); }
+      save(); return send(res, 200, view()), true;
+    }
+    if (p === '/digest/models' && M === 'GET') { if (!C.groqKey) return send(res, 400, { error: 'Save the Groq key first.' }), true; const r = await fetch('https://api.groq.com/openai/v1/models', { headers: { Authorization: 'Bearer ' + C.groqKey } }), j = await r.json().catch(() => ({})); if (!r.ok) return send(res, 400, { error: 'Groq: ' + ((j.error && j.error.message) || r.status) }), true; return send(res, 200, (j.data || []).map(x => x.id).filter(x => !/whisper|orpheus|guard|tts|allam/i.test(x)).sort()), true; }
+    if (p === '/digest/competitors' && M === 'GET') return send(res, 200, ctx.cw.view()), true;
+    if (p === '/digest/competitors' && M === 'PUT') return send(res, 200, ctx.cw.setCfg(await readBody(req))), true;
+    if (p === '/digest/competitors/scan' && M === 'POST') { const b0 = await readBody(req); try { await ctx.cw.scan(true, !!(b0 && b0.serp)); } catch (e) { return send(res, 400, { error: e.message }), true; } return send(res, 200, ctx.cw.view()), true; }
+    if (p === '/digest/serp/test' && M === 'GET') { try { return send(res, 200, await ctx.cw.serpAccount()), true; } catch (e) { return send(res, 400, { error: e.message }), true; } }
+    if (p === '/digest/octoparse/test' && M === 'POST') { const b = await readBody(req); try { return send(res, 200, await ctx.cw.testOctoparse(String(b.taskId || '').trim())), true; } catch (e) { return send(res, 400, { error: e.message }), true; } }
+    if (p === '/digest/preview/last' && M === 'GET') return send(res, 200, PV ? PV.view : {}), true;
+    if (p === '/digest/preview' && M === 'POST') { const m = await build(); const view = { at: new Date().toISOString(), from: (C.fromName ? C.fromName + ' ' : '') + '<' + (C.fromEmail || 'not set') + '>', to: C.recipients, subject: m.subject, html: m.html, mode: m.mode, note: m.note, missing: m.missing }; PV = { builtMs: Date.now(), mail: m, view }; wr('digest-preview.json', PV); return send(res, 200, view), true; }
+    if (p === '/digest/send-test' && M === 'POST') {
+      const b = await readBody(req), to = String(b.to || '').trim().toLowerCase(); if (!EM.test(to)) return send(res, 400, { error: 'Type the address to send the test to.' }), true;
+      const m = Object.assign({}, fresh() || await build()); m.subject = '[TEST] ' + m.subject; try { await deliver([to], m, 'test'); } catch (e) { return send(res, 400, { error: e.message }), true; }
+      return send(res, 200, { ok: true, mode: m.mode, note: m.note, to }), true;
+    }
+    if (p === '/digest/send-now' && M === 'POST') {
+      if (!C.recipients.length) return send(res, 400, { error: 'Add at least one recipient first.' }), true;
+      const m = fresh() || await build(); try { await deliver(C.recipients, m, 'manual'); } catch (e) { return send(res, 400, { error: e.message }), true; }
+      return send(res, 200, { ok: true, mode: m.mode, note: m.note, count: C.recipients.length }), true;
+    }
+    return false;
+  }
+  return { route, cw: ctx.cw };
+};
