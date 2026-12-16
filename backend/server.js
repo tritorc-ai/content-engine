@@ -17,6 +17,19 @@ let DB = rd('db.json', {}); COLL.forEach(c => DB[c] = DB[c] || []); DB.settings 
 let SEC = rd('secrets.json', {});
 const saveDB = () => wr('db.json', DB), saveSec = () => wr('secrets.json', SEC);
 
+/* Planning calendar hand-off: tell the social dashboard when a post is approved (and as it moves on).
+   Does nothing unless CALENDAR_HOOK_URL is set (CALENDAR_HOOK_SECRET is sent too when set). Failures are logged and never block saving. */
+async function notifyCalendar(idea) {
+  const url = process.env.CALENDAR_HOOK_URL, key = process.env.CALENDAR_HOOK_SECRET;
+  if (url && ['approved', 'production', 'published', 'measured'].includes(idea.status)) {
+    try {
+      const r = await fetch(url, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, key ? { 'x-webhook-secret': key } : {}), body: JSON.stringify({ id: idea.id, topic: idea.topic, dueDate: idea.dueDate || '', channels: idea.channels || [], status: idea.status }), signal: AbortSignal.timeout(10000) });
+      if (r.ok === false) console.log('calendar hook: the dashboard answered ' + r.status);
+    } catch (e) { console.log('calendar hook: ' + e.message); }
+  }
+}
+
+
 // First run: take ERP Next details from .env into the connection, so the Connections screen shows it.
 if (!SEC.erpnext && process.env.ERPNEXT_KEY) {
   SEC.erpnext = { sites: [{ id: 's1', name: process.env.ERPNEXT_NAME || 'ERP Next', url: (process.env.ERPNEXT_URL || '').replace(/\/$/, ''), key: process.env.ERPNEXT_KEY, secret: process.env.ERPNEXT_SECRET || '' }], test: null };
@@ -565,8 +578,8 @@ http.createServer(async (req, res) => {
     if (M === 'GET' && /^\/oauth\/(meta|linkedin)\/start$/.test(p)) return send(res, 501, 'Sign-in for this service is not built into the backend yet.', 'text/plain');
     if ((m = p.match(/^\/(\w+)(?:\/(\w+))?$/)) && COLL.includes(m[1])) {
       const c = m[1], id = m[2];
-      if (M === 'POST') { const b = await readBody(req); b.id = b.id || crypto.randomBytes(4).toString('hex'); DB[c].push(b); saveDB(); return send(res, 200, b); }
-      if (M === 'PUT' && id) { const b = await readBody(req), i = DB[c].findIndex(x => x.id === id); if (i < 0) DB[c].push(b); else DB[c][i] = b; saveDB(); return send(res, 200, b); }
+      if (M === 'POST') { const b = await readBody(req); b.id = b.id || crypto.randomBytes(4).toString('hex'); DB[c].push(b); saveDB(); if (c === 'ideas') notifyCalendar(b); return send(res, 200, b); }
+      if (M === 'PUT' && id) { const b = await readBody(req), i = DB[c].findIndex(x => x.id === id), was = i < 0 ? '' : DB[c][i].status; if (i < 0) DB[c].push(b); else DB[c][i] = b; saveDB(); if (c === 'ideas' && b.status !== was) notifyCalendar(b); return send(res, 200, b); }
       if (M === 'DELETE' && id) { DB[c] = DB[c].filter(x => x.id !== id); saveDB(); return send(res, 200, { ok: true }); }
     }
     send(res, 404, { error: 'not found' });
