@@ -34,7 +34,7 @@ const VIEWER = `<!doctype html><html><head><meta charset="utf-8"><title>3D viewe
 <div id="msg">Loading the model...</div><div id="hint">Drag to rotate · scroll to zoom · right-drag to move</div>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <script type="module">
-import * as THREE from 'three';import {OrbitControls} from 'three/addons/controls/OrbitControls.js';import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';import {STLLoader} from 'three/addons/loaders/STLLoader.js';
+import * as THREE from 'three';import {OrbitControls} from 'three/addons/controls/OrbitControls.js';import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';import {DRACOLoader} from 'three/addons/loaders/DRACOLoader.js';import {STLLoader} from 'three/addons/loaders/STLLoader.js';
 const q=new URLSearchParams(location.search),id=q.get('id'),msg=document.getElementById('msg'),fail=m=>{msg.style.display='flex';msg.textContent=m};
 document.getElementById('dl').href='/library/file/'+id;
 try{
@@ -47,7 +47,7 @@ try{
  const buf=await fetch('/library/file/'+id).then(r=>r.ok?r.arrayBuffer():Promise.reject(new Error('The file is not on this server yet.')));
  let obj;
  if(meta.ext==='.stl'){const g=new STLLoader().parse(buf);g.computeVertexNormals();obj=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0x7d8fa6,metalness:.35,roughness:.5}));obj.rotation.x=-Math.PI/2}
- else{obj=await new Promise((ok,no)=>new GLTFLoader().parse(buf,'',g=>ok(g.scene),no))}
+ else{const gl=new GLTFLoader();gl.setMeshoptDecoder(MeshoptDecoder);const dr=new DRACOLoader();dr.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/gltf/');gl.setDRACOLoader(dr);obj=await new Promise((ok,no)=>gl.parse(buf,'',g=>ok(g.scene),no))}
  sc.add(obj);
  const fit=()=>{const b=new THREE.Box3().setFromObject(obj),s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),m=Math.max(s.x,s.y,s.z)||1;ctl.target.copy(c);cam.position.set(c.x+m*1.2,c.y+m*.8,c.z+m*1.6);cam.near=m/1000;cam.far=m*100;cam.updateProjectionMatrix();ctl.update()};fit();
  document.getElementById('rs').onclick=fit;let wf=false;document.getElementById('wf').onclick=()=>{wf=!wf;obj.traverse(o=>{if(o.isMesh){(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.wireframe=wf)}})};
@@ -207,6 +207,7 @@ module.exports = function (ctx) {
       if ((m = p.match(/^\/library\/file\/(\w+)$/)) && M === 'GET') {
         const c = await col(), d = await c.findOne({ _id: m[1] }, { projection: { text: 0 } }); if (!d) return fail(404, 'No such document.');
         const f = path.join(FILES, d._id + (d.ext || '')); if (!fs.existsSync(f)) return fail(404, 'The file itself is not on this server yet (only its record is).');
+        if (d.ext === '.xlsx' && new URL(req.url, 'http://x').searchParams.get('view')) { res.writeHead(302, { Location: '/library/preview?id=' + d._id }); res.end(); return true; } // Excel opens in the previewer, not as a download
         const mime = { '.pdf': 'application/pdf', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.html': 'text/html; charset=utf-8', '.zip': 'application/zip', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.txt': 'text/plain; charset=utf-8', '.glb': 'model/gltf-binary', '.stl': 'model/stl', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' }[d.ext] || 'application/octet-stream';
         const size = fs.statSync(f).size, rg = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || ''); let s0 = 0, e0 = size - 1, code = 200;
         if (rg && (rg[1] || rg[2])) { if (rg[1] === '') s0 = Math.max(0, size - parseInt(rg[2], 10)); else { s0 = parseInt(rg[1], 10); if (rg[2]) e0 = Math.min(size - 1, parseInt(rg[2], 10)); } if (s0 > e0 || s0 >= size) { res.writeHead(416, { 'Content-Range': 'bytes */' + size }); res.end(); return true; } code = 206; }

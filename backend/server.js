@@ -211,12 +211,17 @@ async function syncVoc() {
 let runoCache = { at: 0, v: null };
 const CC = { 91: 'India', 971: 'UAE', 966: 'Saudi Arabia', 20: 'Egypt', 234: 'Nigeria', 1: 'North America', 44: 'United Kingdom', 49: 'Germany', 974: 'Qatar', 968: 'Oman', 965: 'Kuwait', 973: 'Bahrain', 27: 'South Africa', 61: 'Australia', 65: 'Singapore', 60: 'Malaysia', 62: 'Indonesia', 92: 'Pakistan', 94: 'Sri Lanka', 880: 'Bangladesh', 977: 'Nepal', 7: 'Russia', 86: 'China', 33: 'France', 39: 'Italy', 34: 'Spain', 31: 'Netherlands', 55: 'Brazil', 52: 'Mexico', 254: 'Kenya', 212: 'Morocco', 213: 'Algeria', 962: 'Jordan', 964: 'Iraq', 98: 'Iran', 90: 'Turkey', 81: 'Japan', 82: 'South Korea', 66: 'Thailand', 84: 'Vietnam', 63: 'Philippines' };
 const regionOf = ph => { const n = String(ph || '').replace(/\D/g, ''); for (const L of [3, 2, 1]) if (CC[n.slice(0, L)]) return CC[n.slice(0, L)]; return 'Other'; };
-async function runoGet(p) { const r = await fetch('https://api.runo.in/v1' + p, { headers: { 'Auth-Key': sec('runo', 'key') || '' } }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error('Runo answered ' + r.status); return j; }
-async function runoCalls() {
+async function runoGet(p) { for (let a = 0; ; a++) { const r = await fetch('https://api.runo.in/v1' + p, { headers: { 'Auth-Key': sec('runo', 'key') || '' } }); if (r.status === 429 && a < 3) { await new Promise(s => setTimeout(s, 1500 * (a + 1))); continue; } const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error('Runo answered ' + r.status); return j; } }
+let runoErr = { at: 0, m: '' };
+async function runoCalls() { // a Runo failure must not break other screens: reuse the last good data, and do not hammer Runo after an error
   if (runoCache.v && Date.now() - runoCache.at < 600000) return runoCache.v;
+  if (runoErr.at && Date.now() - runoErr.at < 120000) { if (runoCache.v) return runoCache.v; throw new Error(runoErr.m); }
+  try { const v = await runoCallsLoad(); runoErr = { at: 0, m: '' }; return v; } catch (e) { runoErr = { at: Date.now(), m: e.message }; if (runoCache.v) return runoCache.v; throw e; }
+}
+async function runoCallsLoad() {
   const days = []; for (let n = 1; n <= 30; n++) days.push(new Date(Date.now() - n * 864e5).toISOString().slice(0, 10));
   const all = [], byDay = {};
-  for (let i = 0; i < days.length; i += 5) await Promise.all(days.slice(i, i + 5).map(async d => { for (let pg = 1; pg <= 20; pg++) { const j = await runoGet('/call/logs?pageNo=' + pg + '&date=' + d), rows = (j.data && j.data.data) || []; rows.forEach(x => all.push({ d, du: +x.duration || 0, ty: x.type, by: x.calledBy, rg: regionOf(x.phoneNumber) })); if (rows.length < 100) break; } }));
+  for (let i = 0; i < days.length; i += 3) await Promise.all(days.slice(i, i + 3).map(async d => { for (let pg = 1; pg <= 20; pg++) { const j = await runoGet('/call/logs?pageNo=' + pg + '&date=' + d), rows = (j.data && j.data.data) || []; rows.forEach(x => all.push({ d, du: +x.duration || 0, ty: x.type, by: x.calledBy, rg: regionOf(x.phoneNumber) })); if (rows.length < 100) break; } }));
   const conn = all.filter(x => x.du > 0), agents = {}; all.forEach(x => { agents[x.by || 'unknown'] = (agents[x.by || 'unknown'] || 0) + 1; all.forEach; });
   all.forEach(x => byDay[x.d] = (byDay[x.d] || 0) + 1);
   runoCache = { at: Date.now(), v: { list: all, total: all.length, connected: conn.length, unanswered: all.length - conn.length, outgoing: all.filter(x => x.ty === 'outgoing').length, incoming: all.filter(x => x.ty === 'incoming').length, avgSeconds: conn.length ? Math.round(conn.reduce((a, x) => a + x.du, 0) / conn.length) : 0, byDay: Object.entries(byDay).sort(), agents: Object.entries(agents).sort((a, b) => b[1] - a[1]), regions: Object.entries(conn.reduce((m, x) => (m[x.rg] = (m[x.rg] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]), regionsAll: Object.entries(all.reduce((m, x) => (m[x.rg] = (m[x.rg] || 0) + 1, m), {})).sort((a, b) => b[1] - a[1]) } };
@@ -557,7 +562,7 @@ http.createServer(async (req, res) => {
       return send(res, 200, '<p style="font:16px Arial">Google is connected. You can close this tab and press Test.</p>', 'text/html; charset=utf-8');
     }
     if (M === 'GET' && p === '/voc/mentions') {
-      const out = [], rc = await runoCalls(); await syncVoc();
+      const out = []; let rc = { list: [] }; try { rc = await runoCalls(); } catch (e) { } try { await syncVoc(); } catch (e) { } // each source on its own, so one failing does not empty the list
       rc.list.filter(x => x.du > 0).forEach(x => out.push({ d: x.d, src: 'Runo', region: x.rg, type: x.ty === 'incoming' ? 'Incoming call' : 'Outgoing call', topic: 'Answered call, ' + Math.round(x.du / 6) / 10 + ' min, by ' + (x.by || 'team') + ' (topic not available)' }));
       const c90 = new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10);
       zdRecs.filter(r => r.d >= c90).forEach(r => { const c = zdClass[r.id] || {}, lab = (c.tk || (c.it && c.it[2])) ? (TKN_NAME[c.tk] || 'General') + ': ' + (c.it ? c.it[2] : 'enquiry') : 'Chat opened, no topic stated'; out.push({ d: r.d, src: 'Zendesk', region: 'Global', type: 'Website chat', topic: lab }); });
