@@ -334,5 +334,5 @@ module.exports = function (ctx) {
     if (im && M === 'GET') { try { await MEDIA.serve(res, send, im[1], +im[2], !!im[3]); } catch (e) { send(res, 500, { error: 'Could not read that picture.' }); } return true; }
     return false;
   }
-  return { route, plan, draft, localDraft };
+  return { route, plan, draft, localDraft, knowledge, competitors: () => INTEL.build() };
 };

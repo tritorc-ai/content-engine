@@ -129,6 +129,11 @@ async function gscRows(dim, a, b, limit) {
   const r = await fetch(`https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(site)}/searchAnalytics/query`, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ startDate: a, endDate: b, dimensions: [dim], rowLimit: limit }) });
   const j = await r.json(); if (!r.ok) throw new Error('Search Console: ' + ((j.error && j.error.message) || r.status)); return j.rows || [];
 }
+async function gscQuery(body) { // any Search Console query (several dimensions at once), used by the Markets tab
+  const site = val('google', 'gscSite') || 'https://tritorc.com/', tok = await googleToken();
+  const r = await fetch(`https://searchconsole.googleapis.com/webmasters/v3/sites/${encodeURIComponent(site)}/searchAnalytics/query`, { method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error('Search Console: ' + ((j.error && j.error.message) || r.status)); return j.rows || [];
+}
 async function syncSearch(force) {
   if (!force && Date.now() - searchAt < 3600000) return; searchAt = Date.now();
   const d = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
@@ -414,8 +419,9 @@ const readBody = req => new Promise(ok => { let d = ''; req.on('data', c => d +=
 const LIB = require('./library.js')({ DATA, send });
 const RECS = require('./recs.js')({ send, getDB: () => DB, LIB, cw: () => DIGEST.cw });
 const DIGEST = require('./digest.js')({ rd, wr, send, readBody, ga4Run, DB: () => DB, gscSeries, gscRows, erpSalesSeries, ga4Leads, googleAds, runoCalls, zdSeries, zdDates: () => zdCache.dates, erpGet, sec, val });
+const GEO = require('./geo.js')({ send, ga4Run, gscQuery, erpGet, runoCalls, runoInteractions, knowledge: () => RECS.knowledge(), competitors: () => RECS.competitors(), leadEvents: () => DB.settings.leadEvents, tkLabel: TKN_NAME });
 /* ===== LOGIN, USERS AND ACCESS CONTROL ===== */
-const ALLTABS = ['overview', 'recs', 'voc', 'comp', 'search', 'library', 'pipeline', 'calendar', 'live', 'perf', 'handoff', 'sources', 'connections'];
+const ALLTABS = ['overview', 'recs', 'markets', 'voc', 'comp', 'search', 'library', 'pipeline', 'calendar', 'live', 'perf', 'handoff', 'sources', 'connections'];
 const TEMPFILE = path.join(DATA, 'ADMIN-TEMP-PASSWORD.txt');
 let USERS = rd('users.json', []);
 const saveUsers = () => wr('users.json', USERS);
@@ -504,6 +510,7 @@ http.createServer(async (req, res) => {
     const AU = await authGate(req, res, p, M); if (!AU) return;
     if (p.startsWith('/digest') && await DIGEST.route(req, res, p, M)) return;
     if (p.startsWith('/recs') && await RECS.route(req, res, p, M, AU)) return;
+    if (p.startsWith('/geo') && await GEO.route(req, res, p, M, AU)) return;
     if (p.startsWith('/library') && await LIB.route(req, res, p, M, AU)) return;
     if (M === 'GET' && (p === '/' || p === '/index.html')) { let h = fs.readFileSync(HTML, 'utf8'); h = h.replace('API_BASE:""', 'API_BASE:location.origin'); return send(res, 200, h, 'text/html; charset=utf-8'); }
     if (M === 'GET' && p === '/bootstrap' && !q.fresh && bootAt) { if (Date.now() - bootAt > 300000 && !booting) { booting = true; fetch(SELF + '/bootstrap?fresh=1', { headers: { cookie: req.headers.cookie || '' } }).catch(() => { }).finally(() => { booting = false; }); } return send(res, 200, DB); }

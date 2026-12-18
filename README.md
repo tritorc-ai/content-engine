@@ -7,6 +7,7 @@ It reads your document library and live data, then tells you what to publish nex
 - **Draft with AI**: structured drafts (Groq, or a local template that only rearranges library facts), with library photos, logo and badges, and per-slide photo choice.
 - **Library**: PDFs and other files stored on disk, records and extracted text in MongoDB Atlas.
 - **Competitor watch**: reads only the LinkedIn, Instagram and YouTube links saved for each competitor, plus their websites and news, and compares what they do with what we publish.
+- **Markets & personas**: pick a location (all markets, a region such as GCC, or a country) and see which library buyer personas and industry playbooks match what that location really searches, reads, buys and asks about; what to publish for them; and which website folder (`/country/language/`) to publish in. Reads GA4, Search Console, ERP Next and Runo by country, plus the live sitemap and pages of the website. A source that is not connected shows as not available and adds nothing. Backend: `backend/geo.js`.
 - **Customer questions, Overview and Reports**: Zendesk, Runo, ERP Next, Search Console and GA4, with period selector and Excel, PDF and text downloads.
 - **Weekly email**: a Monday digest built from the same data.
 
