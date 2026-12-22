@@ -73,7 +73,13 @@ module.exports = function (ctx) {
         const recs = await LIB.records();
         return { connected: true, count: recs.length, documents: recs.map(d => ({ id: String(d._id), name: d.name, kind: d.kind, folder: d.folder, owner: d.owner, pages: d.pages || 0, added: d.added, status: d.status, topics: d.tks || '' })) };
       }),
-      recommendations: f(async () => ({ knowledge: await RECS.knowledge(), competitors: await RECS.competitors() })),
+      recommendations: f(async () => {
+        const k = await RECS.knowledge(), competitors = await RECS.competitors();
+        if (o.text) return { knowledge: k, competitors };
+        /* "ours" and "craft" are the raw text of every library document (about 30 MB); the useful parts (segments, industries, angles, hooks, facts, keywords) are small */
+        const { ours, craft, ...rest } = k, brief = x => Array.isArray(x) ? { entries: x.length } : (x && typeof x === 'object') ? { entries: Object.keys(x).length, keys: Object.keys(x).slice(0, 30) } : x;
+        return { knowledge: { ...rest, ours: brief(ours), craft: brief(craft), note: 'The raw text of the library documents (ours = Tritorc documents, craft = reading material) is left out; add text=1 to include it.' }, competitors };
+      }),
       markets: f(async () => { const r = await GEO.apiMarkets({ days: String(days), compact: o.marketsFull ? '' : '1', fresh: o.fresh ? '1' : '' }); if (r.status !== 200) throw new Error(r.body.error || 'status ' + r.status); return r.body; }),
       calls: f(async () => { const r = await ctx.runoCalls(); const { list, ...rest } = r; return o.text ? r : { ...rest, note: 'Per-call rows left out; add text=1 to include them.' }; }),
       zendesk: f(() => ctx.zdSummary()),
