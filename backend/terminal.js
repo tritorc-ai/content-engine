@@ -11,7 +11,7 @@ const fs = require('fs'), crypto = require('crypto'), zlib = require('zlib');
 module.exports = function (ctx) {
   const { send, getDB, COLL, GEO, RECS, LIB, origin } = ctx, DAY = 864e5, started = Date.now();
   const KEYFILE = process.env.CE_TERMINAL_KEY_FILE || '/etc/tritorc-content-engine-terminal.env';
-  const SECTION_MS = 150000;
+  const SECTION_MS = 150000, SECTION_TTL = 10 * 60e3, SC = new Map();
 
   /* ---------- key ---------- */
   let kc = { at: 0, k: '' };
@@ -105,9 +105,11 @@ module.exports = function (ctx) {
     const all = sections(o), want = q.sections ? String(q.sections).split(',').map(s => s.trim()).filter(Boolean) : Object.keys(all), bad = want.filter(s => !all[s]);
     if (bad.length) return reply(req, res, 400, { error: 'Unknown section: ' + bad.join(', ') + '. Choose from ' + Object.keys(all).join(', ') + '.' }), true;
     const t0 = Date.now(), out = {};
+    /* a section that worked is kept for 10 minutes, so pinging the API again and again does not re-read every source each time; one that failed is tried again on the next ping. fresh=1 skips this. */
     await Promise.all(want.map(async name => {
-      const t = Date.now();
-      try { let d = await timeout(all[name](), SECTION_MS); d = redact(d); if (!o.text && name !== 'markets') d = clip(d, 1500); out[name] = { ok: true, ms: Date.now() - t, data: d }; } catch (e) { out[name] = { ok: false, ms: Date.now() - t, error: msg(e) }; }
+      const t = Date.now(), ck = [name, o.days, o.text ? 't' : '', o.marketsFull ? 'm' : ''].join('|'), hit = SC.get(ck);
+      if (!o.fresh && hit && t - hit.at < SECTION_TTL) { out[name] = { ok: true, ms: 0, cached: true, ageSeconds: Math.round((t - hit.at) / 1000), data: hit.d }; return; }
+      try { let d = await timeout(all[name](), SECTION_MS); d = redact(d); if (!o.text && name !== 'markets') d = clip(d, 1500); out[name] = { ok: true, ms: Date.now() - t, data: d }; SC.set(ck, { at: Date.now(), d }); if (SC.size > 40) SC.delete(SC.keys().next().value); } catch (e) { out[name] = { ok: false, ms: Date.now() - t, error: msg(e) }; }
     }));
     reply(req, res, 200, { service: 'content-engine', generatedAt: iso(Date.now()), tookMs: Date.now() - t0, period: { days, from: day(Date.now() - days * DAY), to: day(Date.now() - DAY) }, shortened: !o.text, sections: Object.fromEntries(want.map(n => [n, out[n]])) });
     return true;

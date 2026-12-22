@@ -419,7 +419,7 @@ const readBody = req => new Promise(ok => { let d = ''; req.on('data', c => d +=
 const LIB = require('./library.js')({ DATA, send });
 const RECS = require('./recs.js')({ send, getDB: () => DB, LIB, cw: () => DIGEST.cw });
 const DIGEST = require('./digest.js')({ rd, wr, send, readBody, ga4Run, DB: () => DB, gscSeries, gscRows, erpSalesSeries, ga4Leads, googleAds, runoCalls, zdSeries, zdDates: () => zdCache.dates, erpGet, sec, val });
-const GEO = require('./geo.js')({ send, ga4Run, gscQuery, erpGet, runoCalls, runoInteractions, knowledge: () => RECS.knowledge(), competitors: () => RECS.competitors(), leadEvents: () => DB.settings.leadEvents, tkLabel: TKN_NAME });
+const GEO = require('./geo.js')({ dataDir: DATA, send, ga4Run, gscQuery, erpGet, runoCalls, runoInteractions, knowledge: () => RECS.knowledge(), competitors: () => RECS.competitors(), leadEvents: () => DB.settings.leadEvents, tkLabel: TKN_NAME });
 const TERM = require('./terminal.js')({ send, origin: ORIGIN, getDB: () => DB, COLL, GEO, RECS, LIB, runoCalls, zdSummary, googleAds, metaSummary, erpCustomers, changesFeed, uiKey: req => apiKeyAuth(req),
   connections: () => { const o = {}; for (const id of Object.keys(SEC)) { const v = view(id); o[id] = { configured: !!(Object.keys(v.vals || {}).length || Object.keys(v.hints || {}).length || (v.sites || []).length), lastTest: v.test ? { ok: !!v.test.ok, at: v.test.at } : null }; } return o; } });
 /* ===== LOGIN, USERS AND ACCESS CONTROL ===== */

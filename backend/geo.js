@@ -171,22 +171,69 @@ module.exports = function (ctx) {
     return { calls, enquiries: enq, notes };
   }
 
+  /* ---------- cache ----------
+     Reading all five sources takes up to a minute, so a period is read once and then kept:
+       - saved to data/geo-cache.json, so a restart does not lose it
+       - served at once while it is under an hour old (5 minutes if a source had failed, so that source is tried again soon)
+       - after that the saved copy is still served at once and a fresh read happens in the background (no one waits)
+       - "Refresh from sources" (fresh=1) reads again and waits
+       - the periods people use (last 30 days on the page, last 90 days for the API) are read ahead every 15 minutes
+     A read that came back worse than the saved copy (a source failed this time) does not replace it. */
+  const FRESH = 3600e3, RETRY = 300e3, KEEP = 24 * 3600e3, MAXKEYS = 8, FILE = ctx.dataDir ? require('path').join(ctx.dataDir, 'geo-cache.json') : null, fsx = require('fs');
   const CACHE = new Map(), FLY = new Map();
-  async function load(from, to, pf, pt, fresh) {
-    const key = [from, to, pf, pt].join('|'), hit = CACHE.get(key); if (!fresh && hit && Date.now() - hit.at < 20 * 60e3) return hit.v;
+  const enc = (k, v) => v instanceof Map ? { __map: [...v] } : v instanceof Set ? { __set: [...v] } : v;
+  const dec = (k, v) => v && typeof v === 'object' && v.__map ? new Map(v.__map) : v && typeof v === 'object' && v.__set ? new Set(v.__set) : v;
+  const failedN = v => Object.values(v.src || {}).filter(s => !s.ok).length, keyOf = (from, to, pf, pt) => [from, to, pf || '', pt || ''].join('|');
+  const ttlOf = e => (failedN(e.v) ? RETRY : FRESH);
+  let saveT = null;
+  async function saveNow() { if (!FILE) return; try { const tmp = FILE + '.tmp'; await fsx.promises.writeFile(tmp, JSON.stringify([...CACHE], enc)); await fsx.promises.rename(tmp, FILE); } catch { } }
+  function persist() { if (!FILE || saveT) return; saveT = setTimeout(() => { saveT = null; saveNow(); }, 3000); if (saveT.unref) saveT.unref(); }
+  if (FILE) { try { for (const [k, e] of JSON.parse(fsx.readFileSync(FILE, 'utf8'), dec)) if (e && e.v && e.v.M && e.v.src && Date.now() - e.at < KEEP) CACHE.set(k, e); } catch { } }
+
+  function fetchNew(key, from, to, pf, pt) {
     if (FLY.has(key)) return FLY.get(key);
+    const old = CACHE.get(key); if (old) old.tried = Date.now();
     const p = (async () => {
-      const M = {}, src = {}, T = ms => ms;
+      const M = {}, src = {};
       const run = async (id, label, fn) => { const t0 = Date.now(); try { const meta = await withTimeout(fn(), 100000, label + ' took too long; open the tab again in a minute'); src[id] = Object.assign({ ok: true, label, secs: r1((Date.now() - t0) / 1000) }, meta); } catch (e) { src[id] = { ok: false, label, error: errText(e) }; } };
       let S = null; await Promise.all([
         run('ga4', 'GA4', () => fromGA4(M, from, to, pf, pt)), run('gsc', 'Search Console', () => fromGSC(M, from, to, pf, pt)),
         run('erp', 'ERP Next', () => fromERP(M, from, to)), run('runo', 'Runo', () => fromRuno(M, from, to)),
         run('site', 'Website', async () => { S = await site(); return { folders: Object.keys(S.folders).length, pages: S.urls, notes: S.robotsErr ? ['robots.txt: ' + S.robotsErr] : [] }; })
       ]);
-      const v = { M, src, S, from, to, pf, pt, at: Date.now() }; CACHE.set(key, { at: Date.now(), v }); if (CACHE.size > 6) CACHE.delete(CACHE.keys().next().value); return v;
+      const v = { M, src, S, from, to, pf, pt, at: Date.now() }, cur = CACHE.get(key);
+      if (!cur || Date.now() - cur.at >= KEEP || failedN(v) <= failedN(cur.v)) {
+        CACHE.set(key, { at: v.at, used: cur ? cur.used : Date.now(), tried: Date.now(), v });
+        while (CACHE.size > MAXKEYS) { let o = null; for (const [k, e] of CACHE) if (k !== key && (!o || (e.used || 0) < (CACHE.get(o).used || 0))) o = k; CACHE.delete(o); }
+        persist();
+      } else cur.tried = Date.now();
+      return v;
     })().finally(() => FLY.delete(key));
     FLY.set(key, p); return p;
   }
+  async function load(from, to, pf, pt, fresh) {
+    const key = keyOf(from, to, pf, pt), hit = CACHE.get(key), now = Date.now();
+    if (hit) hit.used = now;
+    if (!fresh && hit && now - hit.at < KEEP) {
+      if (now - hit.at >= ttlOf(hit) && now - (hit.tried || 0) >= RETRY) fetchNew(key, from, to, pf, pt).catch(() => { });
+      return hit.v;
+    }
+    return fetchNew(key, from, to, pf, pt);
+  }
+  /* read ahead: the two default periods and the few recent ones people asked for, one at a time so the sources are not hit together */
+  let warming = false;
+  async function warm() {
+    if (warming) return; warming = true;
+    try {
+      const n = Date.now(), d = k => iso(n - k * DAY), want = new Map();
+      const add = (f, t, a, b) => want.set(keyOf(f, t, a, b), [f, t, a, b]);
+      add(d(29), d(0), d(59), d(30)); /* the page: last 30 days against the 30 before */
+      add(d(89), d(1), d(179), d(90)); /* the API: last 90 days, ending yesterday, against the 90 before */
+      [...CACHE].filter(([, e]) => n - (e.used || 0) < 3 * DAY).sort((a, b) => b[1].used - a[1].used).slice(0, 3).forEach(([k]) => { const x = k.split('|'); want.set(k, [x[0], x[1], x[2], x[3]]); });
+      for (const [k, a] of want) { const e = CACHE.get(k); if (e && n - e.at < ttlOf(e) - 16 * 60e3 && !failedN(e.v)) continue; if (e && failedN(e.v) && n - e.at < RETRY) continue; try { await fetchNew(k, ...a); } catch { } }
+    } finally { warming = false; }
+  }
+  if (ctx.dataDir) { const a = setTimeout(warm, 20000), b = setInterval(warm, 15 * 60e3); if (a.unref) a.unref(); if (b.unref) b.unref(); }
 
   /* ---------- combine countries into one location ---------- */
   function merge(M, codes) {
@@ -296,7 +343,7 @@ module.exports = function (ctx) {
     const cLocs = active.map(cc => { const o = M[cc]; return { code: cc, kind: 'country', name: CC[cc].name, group: CC[cc].group, sessions: o.ses, clicks: o.gClk, sales: o.rev, enq: o.enq, hasFolder: !!(S && S.folders[cc.toLowerCase()]) }; }).sort((a, b) => (b.sessions + b.clicks) - (a.sessions + a.clicks) || b.sales - a.sales);
     const loc = String(q.loc || 'ALL'); let codes = null, label = 'All markets', kind = 'all';
     if (CC[loc.toUpperCase()] && loc.length === 2 && loc === loc.toUpperCase()) { codes = [loc]; label = CC[loc].name; kind = 'country'; } else if (REGKEY[loc]) { codes = active.filter(cc => CC[cc].group === loc); label = REGKEY[loc]; kind = 'region'; }
-    const A = codes ? merge(M, codes) : all, bundle = { heur: HEUR, loc: { code: kind === 'all' ? 'ALL' : loc, name: label, kind, countries: (codes || active).length }, period: { from, to, pf, pt }, sources: V.src, locations: locs.concat(cLocs), cachedAt: new Date(V.at).toISOString() };
+    const A = codes ? merge(M, codes) : all, bundle = { heur: HEUR, loc: { code: kind === 'all' ? 'ALL' : loc, name: label, kind, countries: (codes || active).length }, period: { from, to, pf, pt }, sources: V.src, locations: locs.concat(cLocs), cachedAt: new Date(V.at).toISOString(), refreshing: FLY.has(keyOf(from, to, pf, pt)) };
     const conf = confOf(A); bundle.confidence = conf;
     bundle.kpis = { sessions: A.ses, prevSessions: pf ? A.pSes : null, engagedRate: pct(A.eng, A.ses), leads: A.leads, clicks: A.gClk, prevClicks: pf ? A.pClk : null, impressions: A.gImp, position: A.gImp ? r1(A.gPos / A.gImp) : null, sales: A.rev, invoices: A.inv, customers: A.cust.size, calls: A.calls, answered: A.ans, enquiries: A.enq, shareSessions: pct(A.ses, sesAll), shareSales: pct(A.rev, all.rev), shareClicks: pct(A.gClk, all.gClk) };
     bundle.channels = Object.entries(A.chan).map(([c, v]) => ({ channel: c, sessions: v.ses, share: pct(v.ses, A.ses), engaged: pct(v.eng, v.ses) })).sort((a, b) => b.sessions - a.sessions).slice(0, 6);
@@ -409,5 +456,5 @@ module.exports = function (ctx) {
     } catch (e) { return { status: 500, body: { error: errText(e) } }; }
   }
 
-  return { route, analyse, apiMarkets, _t: { toks, slugToks, ccOfName, CC, BY3, merge, profile, personas, score, folderPlan, topics, pageIssues, folderOf, mk, HEUR } };
+  return { route, analyse, apiMarkets, _t: { CACHE, FLY, load, warm, saveNow, keyOf, FRESH, RETRY, toks, slugToks, ccOfName, CC, BY3, merge, profile, personas, score, folderPlan, topics, pageIssues, folderOf, mk, HEUR } };
 };
