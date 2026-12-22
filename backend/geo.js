@@ -235,6 +235,8 @@ module.exports = function (ctx) {
     let s = 0; vec.forEach((x, t) => { const pv = P.v.get(t); if (pv) s += (x / n) * pv; }); return { s, vec, n };
   }
   const overlapW = (tokens, vec) => { let s = 0; for (const t of tokens) s += vec.get(t) || 0; return s; };
+  /* words shared by an evidence item, the location's profile AND this persona's own document: what makes the item evidence FOR this persona */
+  const overlapJ = (tokens, vec, pv) => { let s = 0; for (const t of tokens) { const a = vec.get(t), b = pv.get(t); if (a && b) s += a * b; } return s; };
 
   /* ---------- the analysis for one location ---------- */
   const confOf = A => { const strong = A.gImp >= HEUR.minImpr * 5 || A.ses >= HEUR.minSessions * 5 || A.inv >= HEUR.minInvoices * 4, ok = A.gImp >= HEUR.minImpr || A.ses >= HEUR.minSessions || A.inv >= HEUR.minInvoices; return strong ? 'good' : ok ? 'fair' : (A.gImp || A.ses || A.rev || A.enq) ? 'thin' : 'none'; };
@@ -327,7 +329,7 @@ module.exports = function (ctx) {
       let known = 0, totW = 0; profL.terms.forEach((w, t) => { totW += w; if (PVv.idf.has(t)) known += w; });
       bundle.profile.matched = pct(known, totW);
       bundle.personas = rows.slice(0, 6).map((x, i) => {
-        const P = x.P, o = P.o, lift = codes && x.g > 0 && conf !== 'thin' && conf !== 'none' ? x.s / x.g : null, items = profL.items.map(it => ({ it, sc: overlapW(it.t, x.vec) * it.share })).filter(z => z.sc > 0).sort((a, b) => b.sc - a.sc);
+        const P = x.P, o = P.o, lift = codes && x.g > 0 && conf !== 'thin' && conf !== 'none' ? x.s / x.g : null, items = profL.items.map(it => ({ it, sc: overlapJ(it.t, x.vec, P.v) * it.share })).filter(z => z.sc > 0).sort((a, b) => b.sc - a.sc);
         const pick = (k, n) => items.filter(z => z.it.k === k).slice(0, n).map(z => z.it);
         const why = [].concat(pick('search', 3).map(i => ({ kind: 'Search', text: '"' + i.label + '"', detail: N(i.impr) + ' impressions, ' + N(i.clicks) + ' clicks, position ' + r1(i.pos) })), pick('buyers', 2).map(i => ({ kind: 'Buyers', text: i.kind + ' "' + i.label + '"', detail: N(i.rev) + ' in sales' })), pick('site', 2).map(i => ({ kind: 'Pages read', text: i.label, detail: N(i.views) + ' views' })), pick('items', 1).map(i => ({ kind: 'Items sold', text: i.label, detail: N(i.rev) + ' in sales' })), pick('crm', 1).map(i => ({ kind: 'Enquiries', text: i.label, detail: N(i.n) + ' enquiries' })));
         const angles = o.angles.map(a => ({ a, sc: overlapW(toks(a), x.vec) })).sort((a, b) => b.sc - a.sc).slice(0, 3).map(z => z.a);
