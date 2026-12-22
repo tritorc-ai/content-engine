@@ -420,6 +420,8 @@ const LIB = require('./library.js')({ DATA, send });
 const RECS = require('./recs.js')({ send, getDB: () => DB, LIB, cw: () => DIGEST.cw });
 const DIGEST = require('./digest.js')({ rd, wr, send, readBody, ga4Run, DB: () => DB, gscSeries, gscRows, erpSalesSeries, ga4Leads, googleAds, runoCalls, zdSeries, zdDates: () => zdCache.dates, erpGet, sec, val });
 const GEO = require('./geo.js')({ send, ga4Run, gscQuery, erpGet, runoCalls, runoInteractions, knowledge: () => RECS.knowledge(), competitors: () => RECS.competitors(), leadEvents: () => DB.settings.leadEvents, tkLabel: TKN_NAME });
+const TERM = require('./terminal.js')({ send, origin: ORIGIN, getDB: () => DB, COLL, GEO, RECS, LIB, runoCalls, zdSummary, googleAds, metaSummary, erpCustomers, changesFeed, uiKey: req => apiKeyAuth(req),
+  connections: () => { const o = {}; for (const id of Object.keys(SEC)) { const v = view(id); o[id] = { configured: !!(Object.keys(v.vals || {}).length || Object.keys(v.hints || {}).length || (v.sites || []).length), lastTest: v.test ? { ok: !!v.test.ok, at: v.test.at } : null }; } return o; } });
 /* ===== LOGIN, USERS AND ACCESS CONTROL ===== */
 const ALLTABS = ['overview', 'recs', 'markets', 'voc', 'comp', 'search', 'library', 'pipeline', 'calendar', 'live', 'perf', 'handoff', 'sources', 'connections'];
 const TEMPFILE = path.join(DATA, 'ADMIN-TEMP-PASSWORD.txt');
@@ -519,10 +521,11 @@ let bootAt = 0, booting = false; try { if (DB.library.length) bootAt = fs.statSy
 http.createServer(async (req, res) => {
   const u = new URL(req.url, ORIGIN), p = u.pathname, q = Object.fromEntries(u.searchParams), M = req.method;
   try {
+    if (p.startsWith('/api/terminal/') && await TERM.route(req, res, p, M, q)) return; // whole-engine machine access, see terminal.js
     if (p === '/api/markets') { // machine access with an API key, no browser login
       if (M !== 'GET') return send(res, 405, { error: 'Use GET.' });
       if (keyFails.n >= 20 && Date.now() - keyFails.t < 600000) return send(res, 429, { error: 'Too many wrong keys. Try again in 10 minutes.' });
-      if (!apiKeyAuth(req)) { keyFails.n = (Date.now() - keyFails.t < 600000 ? keyFails.n : 0) + 1; keyFails.t = Date.now(); return send(res, 401, { error: 'A valid API key is required. Send it as "Authorization: Bearer <key>" or "X-API-Key: <key>". An admin creates keys at the bottom of the Markets tab.' }); }
+      if (!apiKeyAuth(req) && !TERM.keyOk(req)) { keyFails.n = (Date.now() - keyFails.t < 600000 ? keyFails.n : 0) + 1; keyFails.t = Date.now(); return send(res, 401, { error: 'A valid API key is required. Send it as "Authorization: Bearer <key>" or "X-API-Key: <key>". An admin creates keys at the bottom of the Markets tab.' }); }
       keyFails.n = 0; const r = await GEO.apiMarkets(q); return send(res, r.status, r.body);
     }
     const AU = await authGate(req, res, p, M); if (!AU) return;
