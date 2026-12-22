@@ -380,5 +380,34 @@ module.exports = function (ctx) {
     }
     return false;
   }
-  return { route, analyse, _t: { toks, slugToks, ccOfName, CC, BY3, merge, profile, personas, score, folderPlan, topics, pageIssues, folderOf, mk, HEUR } };
+  /* ---------- machine access: everything on the tab as one JSON document (GET /api/markets, key-protected in server.js) ---------- */
+  const COMPACT = ['loc', 'period', 'sources', 'confidence', 'profile', 'kpis', 'personas', 'folders', 'actions', 'cachedAt'];
+  const isoDay = t => new Date(t).toISOString().slice(0, 10);
+  async function apiMarkets(q) {
+    q = q || {};
+    let from = q.from, to = q.to, pf = q.pf, pt = q.pt;
+    if (!from && !to) {
+      const days = Math.round(+q.days || 90); if (!(days >= 7 && days <= 400)) return { status: 400, body: { error: 'days must be between 7 and 400.' } };
+      to = isoDay(Date.now() - DAY); from = isoDay(Date.parse(to) - (days - 1) * DAY);
+    }
+    if (!okDate(from) || !okDate(to) || from > to) return { status: 400, body: { error: 'Give both from and to as YYYY-MM-DD, or use days.' } };
+    const len = Math.round((Date.parse(to) - Date.parse(from)) / DAY) + 1;
+    if (len > 400) return { status: 400, body: { error: 'The period can be at most 400 days.' } };
+    if (!pf || !pt || !okDate(pf) || !okDate(pt)) { pt = isoDay(Date.parse(from) - DAY); pf = isoDay(Date.parse(pt) - (len - 1) * DAY); }
+    const base = { from, to, pf, pt }, compact = /^(1|true|yes)$/i.test(String(q.compact || '')), one = q.loc && String(q.loc).trim() !== '' && String(q.loc).toLowerCase() !== 'every';
+    const trim = b => { const o = {}; for (const k of (compact ? COMPACT : Object.keys(b))) if (k in b && k !== 'locations' && k !== 'heur') o[k] = b[k]; return o; };
+    try {
+      const first = await analyse({ ...base, loc: one ? String(q.loc).trim() : 'ALL', fresh: /^(1|true|yes)$/i.test(String(q.fresh || '')) });
+      const markets = {}, index = first.locations;
+      markets[first.loc.code] = trim(first);
+      if (!one) {
+        const max = Math.min(80, Math.max(1, Math.round(+q.max || 60))), want = index.filter(l => l.code !== 'ALL').slice(0, 20 + max);
+        const regions = want.filter(l => l.kind === 'region'), countries = want.filter(l => l.kind === 'country').slice(0, max), todo = regions.concat(countries);
+        for (let i = 0; i < todo.length; i += 3) await Promise.all(todo.slice(i, i + 3).map(async l => { try { markets[l.code] = trim(await analyse({ ...base, loc: l.code })); } catch (e) { markets[l.code] = { error: errText(e) }; } }));
+      }
+      return { status: 200, body: { generatedAt: new Date().toISOString(), period: { from, to, pf, pt }, compact, count: Object.keys(markets).length, index, heur: first.heur, markets } };
+    } catch (e) { return { status: 500, body: { error: errText(e) } }; }
+  }
+
+  return { route, analyse, apiMarkets, _t: { toks, slugToks, ccOfName, CC, BY3, merge, profile, personas, score, folderPlan, topics, pageIssues, folderOf, mk, HEUR } };
 };

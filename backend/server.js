@@ -436,6 +436,18 @@ if (!USERS.length) {
 }
 let SESS = rd('sessions.json', {});
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+/* API keys: read-only machine access to GET /api/markets. Only a hash is kept, the key itself is shown once when an admin creates it. */
+let APIKEYS = rd('apikeys.json', []);
+const saveKeys = () => wr('apikeys.json', APIKEYS);
+const keyFails = { n: 0, t: 0 };
+let keySaved = 0;
+const apiKeyOf = req => { const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers['authorization'] || '')); return String(m ? m[1] : (req.headers['x-api-key'] || '')).trim(); };
+function apiKeyAuth(req) {
+  const k = apiKeyOf(req); if (!k) return null;
+  const h = sha(k), rec = APIKEYS.find(x => x.hash === h); if (!rec) return null;
+  rec.last = new Date().toISOString(); if (Date.now() - keySaved > 60000) { keySaved = Date.now(); saveKeys(); }
+  return rec;
+}
 const saveSess = () => { const now = Date.now(); for (const k of Object.keys(SESS)) if (SESS[k].exp < now) delete SESS[k]; wr('sessions.json', SESS); };
 const cookieOf = req => { const m = /(?:^|;\s*)ce_session=([a-f0-9]+)/.exec(req.headers.cookie || ''); return m ? m[1] : ''; };
 const userOf = req => { const t = cookieOf(req); const s = t && SESS[sha(t)]; if (!s || s.exp < Date.now()) return null; const u = USERS.find(x => x.id === s.uid); return u && !u.disabled ? u : null; };
@@ -507,9 +519,28 @@ let bootAt = 0, booting = false; try { if (DB.library.length) bootAt = fs.statSy
 http.createServer(async (req, res) => {
   const u = new URL(req.url, ORIGIN), p = u.pathname, q = Object.fromEntries(u.searchParams), M = req.method;
   try {
+    if (p === '/api/markets') { // machine access with an API key, no browser login
+      if (M !== 'GET') return send(res, 405, { error: 'Use GET.' });
+      if (keyFails.n >= 20 && Date.now() - keyFails.t < 600000) return send(res, 429, { error: 'Too many wrong keys. Try again in 10 minutes.' });
+      if (!apiKeyAuth(req)) { keyFails.n = (Date.now() - keyFails.t < 600000 ? keyFails.n : 0) + 1; keyFails.t = Date.now(); return send(res, 401, { error: 'A valid API key is required. Send it as "Authorization: Bearer <key>" or "X-API-Key: <key>". An admin creates keys at the bottom of the Markets tab.' }); }
+      keyFails.n = 0; const r = await GEO.apiMarkets(q); return send(res, r.status, r.body);
+    }
     const AU = await authGate(req, res, p, M); if (!AU) return;
     if (p.startsWith('/digest') && await DIGEST.route(req, res, p, M)) return;
     if (p.startsWith('/recs') && await RECS.route(req, res, p, M, AU)) return;
+    if (p === '/geo/api-keys' || p.startsWith('/geo/api-keys/')) { // admins manage the keys
+      if (AU.role !== 'admin') return send(res, 403, { error: 'Admin only.' });
+      if (M === 'GET' && p === '/geo/api-keys') return send(res, 200, { keys: APIKEYS.map(k => ({ id: k.id, name: k.name, prefix: k.prefix, created: k.created, by: k.by, last: k.last || null })) });
+      if (M === 'POST' && p === '/geo/api-keys') {
+        const b = await readBody(req), name = String(b.name || '').trim().slice(0, 60);
+        if (!name) return send(res, 400, { error: 'Give the key a name.' });
+        if (APIKEYS.length >= 10) return send(res, 400, { error: 'There are already 10 keys. Revoke one first.' });
+        const key = 'cek_' + crypto.randomBytes(24).toString('hex'), rec = { id: crypto.randomBytes(5).toString('hex'), name, hash: sha(key), prefix: key.slice(0, 8), created: new Date().toISOString(), by: AU.username };
+        APIKEYS.push(rec); saveKeys(); return send(res, 200, { id: rec.id, name, key });
+      }
+      const km = p.match(/^\/geo\/api-keys\/(\w+)$/);
+      if (M === 'DELETE' && km) { const n = APIKEYS.length; APIKEYS = APIKEYS.filter(k => k.id !== km[1]); if (APIKEYS.length === n) return send(res, 404, { error: 'No such key.' }); saveKeys(); return send(res, 200, { ok: true }); }
+    }
     if (p.startsWith('/geo') && await GEO.route(req, res, p, M, AU)) return;
     if (p.startsWith('/library') && await LIB.route(req, res, p, M, AU)) return;
     if (M === 'GET' && (p === '/' || p === '/index.html')) { let h = fs.readFileSync(HTML, 'utf8'); h = h.replace('API_BASE:""', 'API_BASE:location.origin'); return send(res, 200, h, 'text/html; charset=utf-8'); }

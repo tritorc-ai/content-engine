@@ -1229,7 +1229,7 @@ $("#imp").onchange=async e=>{try{const j=JSON.parse(await e.target.files[0].text
  e.target.value="";show("handoff")}catch{alert("That file is not a valid market research export.")}};
 
 /* ===== MARKETS: which customers matter in one location, what to publish for them, and which website folder to publish in ===== */
-let MK={loc:(()=>{try{return localStorage.getItem("mk-loc")||"ALL"}catch(e){return"ALL"}})(),data:null,err:"",busy:false,seq:0};
+let MK={loc:(()=>{try{return localStorage.getItem("mk-loc")||"ALL"}catch(e){return"ALL"}})(),data:null,err:"",busy:false,seq:0,api:{keys:null,fresh:null,err:"",open:false}};
 const mkpc=x=>Math.round((x||0)*100)+"%",mkx=l=>l==null?"":(l>=5?"5×+":l.toFixed(1)+"×"),mkok=(d,k)=>!!(d.sources[k]&&d.sources[k].ok),mkpath=u=>String(u||"").replace(/^https?:\/\/[^/]+/,"")||"/";
 async function mkLoad(force){
  if(!CONFIG.API_BASE){MK.err="This tab reads live GA4, Search Console, ERP Next, Runo and website data, so it needs the backend (node server.js).";mkDraw();return}
@@ -1316,7 +1316,24 @@ function mkMethod(d){const h=d.heur,w=h.srcWeight;
  <li><b>Limits:</b> Search Console runs about 3 days behind and hides rare queries. Runo calls cover the last 30 days and CRM enquiries the last 90, whatever period is chosen. Visits are placed by the visitor's network location, so VPN and mobile-carrier traffic can land in a neighbouring country. Nothing here is estimated or filled in; a source that is down shows as not available.</li></ul></details>`}
 function mkDraw(){const el=$("#mk");if(!el)return;const d=MK.data,bar=mkBar(d);
  if(!d){el.innerHTML=bar+(MK.err?`<div class="panel"><p><b>Could not load this location.</b></p><p class="muted">${esc(MK.err)}</p></div>`:'<div class="panel"><b>Reading GA4, Search Console, ERP Next, Runo and the website…</b><div class="muted">The first load of a period can take up to a minute. Later loads of the same period are quick.</div></div>');return}
- el.innerHTML=bar+(MK.busy?'<p class="muted">Updating…</p>':"")+(MK.err?`<div class="panel"><p><b>Could not refresh.</b> <span class="muted">${esc(MK.err)}</span></p></div>`:"")+mkSources(d)+mkKpis(d)+mkPersonas(d)+mkActions(d)+mkFolders(d)+mkTopics(d)+mkQueries(d)+mkBuyers(d)+mkArrive(d)+mkSerp(d)+mkMethod(d)}
+ el.innerHTML=bar+(MK.busy?'<p class="muted">Updating…</p>':"")+(MK.err?`<div class="panel"><p><b>Could not refresh.</b> <span class="muted">${esc(MK.err)}</span></p></div>`:"")+mkSources(d)+mkKpis(d)+mkPersonas(d)+mkActions(d)+mkFolders(d)+mkTopics(d)+mkQueries(d)+mkBuyers(d)+mkArrive(d)+mkSerp(d)+mkMethod(d)+mkApiBox()}
+/* API access: admins create keys so other systems can read this tab as JSON (GET /api/markets) */
+function mkApiBox(){if(!lAdmin())return"";const a=MK.api,url=(CONFIG.API_BASE||location.origin).replace(/\/$/,"")+"/api/markets",pre='style="overflow:auto;padding:8px 10px;border:1px solid var(--line,#d9dde3);border-radius:6px;margin:6px 0"';
+ const rows=(a.keys||[]).map(k=>`<tr><td>${esc(k.name)}</td><td><code>${esc(k.prefix)}…</code></td><td>${esc((k.created||"").slice(0,10))} by ${esc(k.by||"")}</td><td>${k.last?esc(k.last.slice(0,16).replace("T"," ")):"never used"}</td><td><button class="btn sm" onclick="mkApiDel('${esc(k.id)}')">Revoke</button></td></tr>`).join("");
+ return`<details class="mkd panel" ${a.open?"open":""} ontoggle="MK.api.open=this.open;if(this.open&&!MK.api.keys)mkApiLoad()"><summary><b>API access</b> <span class="muted">for other systems</span></summary>
+ <p>Other systems can read everything on this tab as JSON by sending a key with each request. The key is shown only once, when you create it.</p>
+ <pre ${pre}>curl -H "Authorization: Bearer YOUR_KEY" "${esc(url)}?days=90"</pre>
+ <ul><li><b>loc</b>: <code>ALL</code>, a region such as <code>gcc</code>, or a country such as <code>AE</code>. Leave it out to get every market in one response (the first call can take a minute or two).</li>
+ <li><b>days</b> (7 to 400, default 90), or <b>from</b> and <b>to</b> as YYYY-MM-DD.</li>
+ <li><b>compact=1</b> returns only the headline data: sources, KPIs, personas, folders and actions. <b>fresh=1</b> re-reads the sources now.</li></ul>
+ ${a.fresh?`<div class="banner"><b>New key for "${esc(a.fresh.name)}". Copy it now, it will not be shown again.</b><pre ${pre}>${esc(a.fresh.key)}</pre></div>`:""}
+ ${a.err?`<p class="muted">${esc(a.err)}</p>`:""}
+ ${a.keys==null?'<p class="muted">Loading keys…</p>':a.keys.length?`<table><thead><tr><th>Name</th><th>Key starts</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>${rows}</tbody></table>`:'<p class="muted">No keys yet.</p>'}
+ <p><input id="mkapi-n" placeholder="Name, for example the system that will use it" style="min-width:300px"> <button class="btn" onclick="mkApiMake()">Create key</button></p></details>`}
+async function mkApiLoad(){try{MK.api.keys=(await api._f("/geo/api-keys")).keys;MK.api.err=""}catch(e){MK.api.keys=[];MK.api.err=e.message}mkDraw()}
+async function mkApiMake(){const n=($("#mkapi-n")||{}).value;if(!n||!n.trim()){MK.api.err="Give the key a name, for example the system that will use it.";mkDraw();return}
+ try{MK.api.fresh=await api._f("/geo/api-keys",{method:"POST",body:JSON.stringify({name:n.trim()})});MK.api.err="";MK.api.keys=(await api._f("/geo/api-keys")).keys}catch(e){MK.api.err=e.message}mkDraw()}
+async function mkApiDel(id){if(!confirm("Revoke this key? Any system using it stops working straight away."))return;try{await api._f("/geo/api-keys/"+id,{method:"DELETE"});MK.api.fresh=null;MK.api.keys=(await api._f("/geo/api-keys")).keys}catch(e){MK.api.err=e.message}mkDraw()}
 /* ===== ROUTER ===== */
 let TAB="overview";
 function show(t){const okTab=k=>ME?ME.tabs.includes(k):(k!=="users"&&(k!=="connections"||CONFIG.ADMIN!==false));if(!okTab(t))t=Object.keys(VIEWS).find(okTab)||t;TAB=t;if(!Object.keys(VIEWS).some(okTab)){$("#tabs").innerHTML="";$("#view").innerHTML='<div class="panel">No tabs have been given to your account yet. Ask an admin.</div>';return}$("#tabs").innerHTML=Object.entries(VIEWS).filter(([k])=>okTab(k)).map(([k,v])=>`<button class="${(REAL_TABS.includes(k)?"real ":"")+(k===t?"on":"")}" title="${REAL_TABS.includes(k)?"Shows live data":""}" onclick="show('${k}')">${v.label}</button>`).join("");$("#view").innerHTML=(CONFIG.API_BASE?"":'<div class="banner">Template with sample data. Developers: set CONFIG.API_BASE and connect each section on the Data sources &amp; API tab.</div>')+perBar(t)+dlBar(t)+VIEWS[t].html();VIEWS[t].after&&VIEWS[t].after()}
