@@ -11,7 +11,7 @@ It reads your document library and live data, then tells you what to publish nex
 - **Whole-engine API**: `GET /api/terminal/health` (no key), `/api/terminal/content-engine` (summary) and `/api/terminal/content-engine/full` (everything: collections, library, recommendations, Markets, Runo, Zendesk, Google Ads, Meta, ERP customers, changes). Key in `Authorization: Bearer` or `X-API-Key`, stored as `CE_TERMINAL_KEY=` in `/etc/tritorc-content-engine-terminal.env` (mode 640) or made in the Markets tab. Options on `/full`: `sections=`, `days=`, `markets=full`, `text=1`, `fresh=1`. Anything named like a secret, token, password or key is shown as `[hidden]`. Backend: `backend/terminal.js`.
 - **Markets API**: `GET /api/markets` returns everything the Markets tab shows as one JSON document, for other systems. It needs an API key (`Authorization: Bearer <key>` or `X-API-Key: <key>`), not a browser login. Admins create and revoke keys under "API access" at the bottom of the Markets tab; only a hash is stored, and the key is shown once. Options: `loc` (`ALL`, a region such as `gcc`, a country such as `AE`; leave out for every market), `days` (7 to 400, default 90) or `from` and `to`, `compact=1` for headline data only, `fresh=1` to re-read the sources. A key opens this one endpoint only.
 - **Customer questions, Overview and Reports**: Zendesk, Runo, ERP Next, Search Console and GA4, with period selector and Excel, PDF and text downloads.
-- **Weekly email**: a Monday digest built from the same data.
+- **Summary email**: a digest built from the same data. An admin chooses how often, the day, the time (India) and the dates it covers.
 
 ## Layout
 
@@ -22,7 +22,8 @@ backend/
   recs.js                recommendation engine and drafting
   compwatch.js           competitor scanning
   compintel.js           competitor comparison for the Competitor watch tab
-  digest.js              weekly email
+  digest.js              summary email
+  schedule.js            when it goes out and which dates it covers
   library.js             document library (files on disk, records in MongoDB)
   media.js, pdfimg.js    pictures from library documents
   .env.example           settings template

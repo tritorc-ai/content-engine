@@ -457,7 +457,7 @@ const setCookie = (res, v, age) => res.setHeader('Set-Cookie', 'ce_session=' + v
 const fails = {};
 const strong = pw => typeof pw === 'string' && pw.length >= 10 && /[A-Za-z]/.test(pw) && /[0-9]/.test(pw);
 const adminCount = () => USERS.filter(u => u.role === 'admin' && !u.disabled).length;
-/* Email sign-in codes (otp.js), sent from the mailbox set up on the Weekly email tab. A code from the person's own inbox stands in for a temporary password. */
+/* Email sign-in codes (otp.js), sent from the mailbox set up on the Summary email tab. A code from the person's own inbox stands in for a temporary password. */
 const OTP = require('./otp.js')({ app: 'TRITORC Content Engine', users: () => USERS, active: u => !u.disabled, ready: DIGEST.mailReady, mail: DIGEST.sendMail });
 const viaCode = req => (SESS[sha(cookieOf(req))] || {}).via === 'otp';
 const asUser = (u, byCode) => byCode ? { ...pubUser(u), mustChange: false } : pubUser(u);
