@@ -429,8 +429,8 @@ let USERS = rd('users.json', []);
 const saveUsers = () => wr('users.json', USERS);
 const hashPw = (pw, salt) => crypto.scryptSync(String(pw), salt, 64).toString('hex');
 const genPw = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'; return Array.from(crypto.randomBytes(12), b => a[b % a.length]).join('') + '#7'; };
-const mkUser = (o, pw, must) => { const salt = crypto.randomBytes(16).toString('hex'); return { id: crypto.randomBytes(6).toString('hex'), username: String(o.username).trim().toLowerCase(), name: String(o.name || o.username).trim(), role: o.role === 'admin' ? 'admin' : 'user', tabs: (o.tabs || []).filter(t => ALLTABS.includes(t)), disabled: false, mustChange: must !== false, salt, hash: hashPw(pw, salt), created: new Date().toISOString() }; };
-const pubUser = u => ({ id: u.id, username: u.username, name: u.name, role: u.role, tabs: u.role === 'admin' ? ALLTABS.concat(['users', 'weekly']) : u.tabs, disabled: !!u.disabled, mustChange: !!u.mustChange, created: u.created });
+const mkUser = (o, pw, must) => { const salt = crypto.randomBytes(16).toString('hex'); return { id: crypto.randomBytes(6).toString('hex'), username: String(o.username).trim().toLowerCase(), name: String(o.name || o.username).trim(), email: String(o.email || '').trim().toLowerCase(), role: o.role === 'admin' ? 'admin' : 'user', tabs: (o.tabs || []).filter(t => ALLTABS.includes(t)), disabled: false, mustChange: must !== false, salt, hash: hashPw(pw, salt), created: new Date().toISOString() }; };
+const pubUser = u => ({ id: u.id, username: u.username, name: u.name, email: u.email || '', role: u.role, tabs: u.role === 'admin' ? ALLTABS.concat(['users', 'weekly']) : u.tabs, disabled: !!u.disabled, mustChange: !!u.mustChange, created: u.created });
 if (!USERS.length) {
   const pw = genPw(); USERS = [mkUser({ username: 'admin', name: 'Admin', role: 'admin' }, pw, true)]; saveUsers();
   fs.writeFileSync(TEMPFILE, 'Content Engine first login\r\nUsername: admin\r\nTemporary password: ' + pw + '\r\nYou must change it at first login. This file is deleted once you do.\r\n');
@@ -457,6 +457,11 @@ const setCookie = (res, v, age) => res.setHeader('Set-Cookie', 'ce_session=' + v
 const fails = {};
 const strong = pw => typeof pw === 'string' && pw.length >= 10 && /[A-Za-z]/.test(pw) && /[0-9]/.test(pw);
 const adminCount = () => USERS.filter(u => u.role === 'admin' && !u.disabled).length;
+/* Email sign-in codes (otp.js), sent from the mailbox set up on the Weekly email tab. A code from the person's own inbox stands in for a temporary password. */
+const OTP = require('./otp.js')({ app: 'TRITORC Content Engine', users: () => USERS, active: u => !u.disabled, ready: DIGEST.mailReady, mail: DIGEST.sendMail });
+const viaCode = req => (SESS[sha(cookieOf(req))] || {}).via === 'otp';
+const asUser = (u, byCode) => byCode ? { ...pubUser(u), mustChange: false } : pubUser(u);
+const ipOf = req => String(req.headers['x-forwarded-for'] || '').split(',').pop().trim() || req.socket.remoteAddress; // last entry = the address Caddy saw
 // returns the signed-in user, or null after having answered the request itself
 async function authGate(req, res, p, M) {
   if (M === 'GET' && (p === '/' || p === '/index.html')) return {};
@@ -469,11 +474,18 @@ async function authGate(req, res, p, M) {
     delete fails[name]; const tok = crypto.randomBytes(32).toString('hex'); SESS[sha(tok)] = { uid: u.id, exp: Date.now() + 12 * 3600000 }; saveSess(); setCookie(res, tok, 43200);
     send(res, 200, { user: pubUser(u) }); return null;
   }
+  if (M === 'GET' && p === '/auth/otp') { send(res, 200, { on: OTP.on() }); return null; }
+  if (M === 'POST' && p === '/auth/otp/send') { const b = await readBody(req), r = OTP.send(b.email, ipOf(req)); send(res, r.status, r.body); return null; }
+  if (M === 'POST' && p === '/auth/otp/verify') {
+    const b = await readBody(req), r = OTP.verify(b.email, b.code, ipOf(req)); if (!r.user) { send(res, r.status, { error: r.error }); return null; }
+    const tok = crypto.randomBytes(32).toString('hex'); SESS[sha(tok)] = { uid: r.user.id, exp: Date.now() + 12 * 3600000, via: 'otp' }; saveSess(); setCookie(res, tok, 43200);
+    send(res, 200, { user: asUser(r.user, true) }); return null;
+  }
   if (M === 'GET' && /^\/oauth\/\w+\/callback$/.test(p)) return {};
   const U = userOf(req);
   if (!U) { send(res, 401, { error: 'login' }); return null; }
   if (M === 'POST' && p === '/auth/logout') { delete SESS[sha(cookieOf(req))]; saveSess(); setCookie(res, '', 0); send(res, 200, { ok: true }); return null; }
-  if (M === 'GET' && p === '/auth/me') { send(res, 200, { user: pubUser(U) }); return null; }
+  if (M === 'GET' && p === '/auth/me') { send(res, 200, { user: asUser(U, viaCode(req)) }); return null; }
   if (M === 'POST' && p === '/auth/password') {
     const b = await readBody(req);
     if (hashPw(b.current || '', U.salt) !== U.hash) { send(res, 400, { error: 'Current password is wrong.' }); return null; }
@@ -484,7 +496,7 @@ async function authGate(req, res, p, M) {
     if (U.username === 'admin') try { fs.unlinkSync(TEMPFILE); } catch { }
     send(res, 200, { user: pubUser(U) }); return null;
   }
-  if (U.mustChange) { send(res, 403, { error: 'change-password' }); return null; }
+  if (U.mustChange && !viaCode(req)) { send(res, 403, { error: 'change-password' }); return null; }
   const adminOnly = p.startsWith('/digest') || p.startsWith('/users') || p.startsWith('/connections') || p.startsWith('/oauth/') || (M === 'PUT' && p === '/settings');
   if (adminOnly && U.role !== 'admin') { send(res, 403, { error: 'Admin only.' }); return null; }
   let m;
@@ -493,6 +505,7 @@ async function authGate(req, res, p, M) {
     const b = await readBody(req), name = String(b.username || '').trim().toLowerCase();
     if (!/^[a-z0-9._@+-]{3,60}$/.test(name)) { send(res, 400, { error: 'Username: 3 to 60 letters, numbers or . _ @ + -' }); return null; }
     if (USERS.some(x => x.username === name)) { send(res, 400, { error: 'That username already exists.' }); return null; }
+    const em = OTP.check(b.email); if (em.error) { send(res, 400, { error: em.error }); return null; }
     const pw = b.password || genPw(); if (!strong(pw)) { send(res, 400, { error: 'Temporary password needs 10+ characters with letters and numbers.' }); return null; }
     const nu = mkUser(b, pw, true); USERS.push(nu); saveUsers(); send(res, 200, { user: pubUser(nu), tempPassword: pw }); return null;
   }
@@ -501,6 +514,7 @@ async function authGate(req, res, p, M) {
     if (m[2] && M === 'POST') { const pw = genPw(); t.salt = crypto.randomBytes(16).toString('hex'); t.hash = hashPw(pw, t.salt); t.mustChange = true; saveUsers(); for (const k of Object.keys(SESS)) if (SESS[k].uid === t.id) delete SESS[k]; saveSess(); send(res, 200, { user: pubUser(t), tempPassword: pw }); return null; }
     if (M === 'PATCH') {
       const b = await readBody(req), wasAdmin = t.role === 'admin' && !t.disabled;
+      if (b.email != null) { const em = OTP.check(b.email, t.id); if (em.error) { send(res, 400, { error: em.error }); return null; } t.email = em.email; }
       if (b.name != null) t.name = String(b.name).trim() || t.name;
       if (b.role) t.role = b.role === 'admin' ? 'admin' : 'user';
       if (Array.isArray(b.tabs)) t.tabs = b.tabs.filter(x => ALLTABS.includes(x));

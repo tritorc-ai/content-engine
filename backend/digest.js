@@ -300,5 +300,7 @@ module.exports = function (ctx) {
     }
     return false;
   }
-  return { route, cw: ctx.cw };
+  // used for the sign-in codes: same mailbox as the weekly email, but not written to its log
+  const sendMail = (to, m) => { const o = { from: C.fromEmail, fromName: 'TRITORC', to: [to], subject: m.subject, html: m.html, text: m.text }; return C.provider === 'brevo' ? brevoSend(o) : smtpSend(o); };
+  return { route, cw: ctx.cw, mailReady: () => !ready(), sendMail };
 };
